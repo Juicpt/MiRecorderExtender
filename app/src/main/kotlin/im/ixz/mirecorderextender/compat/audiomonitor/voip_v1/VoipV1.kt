@@ -62,15 +62,13 @@ internal class VoipV1(
         handle::unhook
     }
 
-    private fun initialized(chain: Chain): Any? {
-        val result = chain.proceed()
+    private fun initialized(chain: Chain): Any? = settings.publication.initialize({ chain.proceed() }) {
         runCatching {
-            val context = chain.getArg(0) as? Context ?: return result
+            val context = chain.getArg(0) as? Context ?: return@runCatching
             selection.attach(context)
             settings.update(context, selection.verified())
             selection.prepare()
         }.onFailure { selection.failed("音频组件名单同步失败") }
-        return result
     }
 
     private fun refresh(chain: Chain): Any? {

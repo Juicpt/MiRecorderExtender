@@ -2,6 +2,7 @@ package im.ixz.mirecorderextender.compat
 
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.InstalledRow
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.MonitorGeneration
+import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.MonitorListPublication
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.MonitorListSnapshot
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.Verified
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.peekAudio
@@ -15,6 +16,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,6 +41,46 @@ class MonitorGenerationTest {
     }
 
     private fun peek() = peekAudio({ selection }, { verified }, generation) { list }
+
+    @Test fun hostInitializationHidesTheOldListUntilSuccessfulPublication() {
+        arm()
+        val publication = MonitorListPublication()
+        fun read() = peekAudio({ selection }, { verified }, generation) { publication.snapshot }
+        publication.snapshot = MonitorListSnapshot(verified, rows.values, emptySet(), emptySet())
+        assertEquals(Mask(3, 0), read()?.mask)
+        val vendor = mutableSetOf<String>()
+        val result = Any()
+        var calls = 0
+        val actual = publication.initialize({
+            calls++
+            vendor.add(app.packageName)
+            assertEquals(HostState.LIST_UNKNOWN, read()?.state)
+            result
+        }) {
+            assertEquals(HostState.LIST_UNKNOWN, read()?.state)
+            publication.snapshot = MonitorListSnapshot(verified, rows.values, emptySet(), vendor)
+        }
+        assertSame(result, actual)
+        assertEquals(1, calls)
+        assertEquals(Mask(2, 0), read()?.mask)
+
+        val failure = IllegalStateException("host failure")
+        val thrown = assertThrows(IllegalStateException::class.java) {
+            publication.initialize({
+                calls++
+                assertEquals(HostState.LIST_UNKNOWN, read()?.state)
+                publication.initialize({ Unit }) {
+                    publication.snapshot = MonitorListSnapshot(verified, rows.values, emptySet(), vendor)
+                }
+                assertEquals(HostState.LIST_UNKNOWN, read()?.state)
+                throw failure
+            }) { error("unexpected refresh") }
+        }
+        assertSame(failure, thrown)
+        assertEquals(2, calls)
+        assertEquals(HostState.LIST_UNKNOWN, read()?.state)
+        assertTrue(generation.ready(selection))
+    }
 
     @Test fun listLost() {
         arm()
