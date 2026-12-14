@@ -15,6 +15,9 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 - 应用源码在 `app/src/main`，纯规则在 `app/src/main/kotlin/im/ixz/mirecorderextender/core`。`compat/recorder` 通过 `PackageManager` 读取录音机和音频组件的安装声明。结构检查通过表示可以尝试，AI 能力以宿主观测为准。
 - `config/XposedConnection.kt` 负责模块端绑定和后台串行提交。只写 `selection` 组的 `snapshot`，提交失败后保留确认值，等待新绑定。作用域和写入结果均不能证明 Hook 生效。两个宿主分别持有 `config/SelectionStore.kt` 中的 `SelectionReader`，初始化调用 `refresh()`，事件路径只读 `current()`。后台用 `installedIdentity` 核对本次安装，原生开关的本轮标识只由音频组件维护。
 - `ui/MainActivity.kt` 恢复前台时刷新连接和应用目录。`ui/AppCatalog.kt` 在后台按主用户安装身份核对候选，管理页使用 `QUERY_ALL_PACKAGES` 才能按名称或包名搜索未知且无桌面入口的应用。清单仅在本地处理，图标按需异步加载。原生配置只读，名单不可见时由音频组件最终去重。确认添加前再核对身份及原生名单，界面只显示连接层确认的快照。
+- `hook/ModuleEntry.kt` 分发宿主回调，`HookGroup.kt` 在整组安装完成后启用。现代模块声明在 `app/src/main/resources/META-INF/xposed`。检查 APK 中的入口类、API 102 和静态作用域 `system`、`com.miui.audiomonitor`。不得给系统进程引入界面或管理端依赖。
+- `compat/audiomonitor/voip_v1` 以宿主重新生成的数组区分原生名单和上轮合并结果。只在原生设置页确认开关后保存本轮标识，保留厂商接管的开关。接收器转交服务前用 `core/SessionGate.kt` 按原始会话配对。只读观察工具箱接管和服务销毁，不调用服务或改变参数。
+- `hook/Readiness.kt` 定义两端共享的受保护请求和回包。仅在后台校验 Provider、模块构建、协议及配置摘要。请求必须带专用非空 `type`，禁止传入原生控制类型。音频端只响应主用户的系统调用。脱敏日志分别记录挂接组启用和返回就绪凭据，仍需单独核对框架端接受回包及真实事件。
 - 复用平台能力和稳定、持续维护的开源库。引入前核查上游正式发布、维护记录、许可证、体积、传递依赖和权限。集中固定版本，优先复用已有依赖。不要自行维护已有成熟实现的副本。
 - 不绕过授权、企业策略、厂商禁用规则、音源限制或录音提示。不伪造系统事件，不写全局配置，不引入常驻服务。错误时保持原生行为，避免重复调用和影响已开始会话的停止与保存。
 
@@ -42,7 +45,9 @@ git diff --cached --stat
 ./gradlew :app:testDebugUnitTest --tests '*RecorderProbeTest'
 ./gradlew :app:testDebugUnitTest --tests '*SelectionStoreTest'
 ./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' :app:assembleDebugAndroidTest
+./gradlew :app:testDebugUnitTest --tests '*Monitor*Test' --tests '*SessionGateTest'
 ./gradlew :app:test :app:assembleDebug :app:lintDebug
+unzip -p app/build/outputs/apk/debug/app-debug.apk 'META-INF/xposed/*'
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions app/build/outputs/apk/debug/app-debug.apk
 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk

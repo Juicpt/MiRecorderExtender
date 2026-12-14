@@ -1,0 +1,108 @@
+package im.ixz.mirecorderextender.compat.audiomonitor.voip_v1
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Looper
+import im.ixz.mirecorderextender.core.Candidate
+import im.ixz.mirecorderextender.core.Snapshot
+import java.lang.ref.WeakReference
+
+private const val MARKER = "${MonitorSelection.PREFIX}switch/"
+private const val OPEN = "persist.sys.voip_record.open"
+private const val PRIVACY = "persist.sys.voip_record_ai.privacy"
+
+internal fun Context.data(): SharedPreferences = getSharedPreferences("data", Context.MODE_PRIVATE)
+internal fun SharedPreferences.globalEnabled() = getString(OPEN, null) == "true"
+internal fun SharedPreferences.privacyAgreed() = getString(PRIVACY, null) == "accept"
+internal fun SharedPreferences.hasMarker(pkg: String) = contains(MARKER + pkg)
+internal fun SharedPreferences.state(candidate: Candidate, vendor: Boolean): SwitchState {
+    val pkg = candidate.identity.packageName
+    return switchState(candidate, getString(pkg, null), getString(MARKER + pkg, null), vendor)
+}
+
+internal class MonitorSettings(private val host: VoipContracts) {
+    private var page = WeakReference<Any>(null)
+    private data class Rows(val snapshot: Snapshot?, val byKey: Map<String, InstalledRow>)
+    private var published: Rows? = null
+    private var displayed: Rows? = null
+    private var vendorKeys = emptySet<String>()
+    var vendor = emptySet<String>()
+        private set
+
+    /** 仅在主线程进入原生页面或更新云配置。冷启动时宿主可能还没有初始化任何数组。 */
+    fun update(context: Context, verified: Verified?, redraw: Boolean = false) {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        if (!host.lists.initialized()) return
+        vendor = host.lists.vendorPackages()
+        val installed = verified?.rows.orEmpty().filterValues { it.present(context.packageManager) }
+        if (verified != null && verified.snapshot.revision > 0) {
+            reconcile(context.data(), installed)
+        }
+        val merged = host.lists.merge(installed.values.map { it.entry })
+        val pairs = merged.keys.zip(merged.packages)
+        vendorKeys = pairs.filter { it.second in vendor }.map { it.first }.toSet()
+        val byKey = pairs.mapNotNull { (key, pkg) ->
+            installed[pkg]?.let { key to it }
+        }.toMap()
+        published = Rows(verified?.snapshot, byKey)
+        val fragment = page.get()
+        if (redraw && fragment != null && host.resumed.invoke(fragment) == true) host.refresh.invoke(fragment)
+    }
+
+    fun opened(fragment: Any) {
+        page = WeakReference(fragment)
+        displayed = published
+    }
+
+    fun extensionKey(key: String) = key !in vendorKeys && key.startsWith(MonitorSelection.PREFIX)
+
+    // 进程冷启动时原生数组尚未初始化。此时仍要核对上次明确开启的本轮标识。
+    fun includes(row: InstalledRow): Boolean = !host.lists.initialized() ||
+        published?.byKey?.containsValue(row) == true
+
+    private fun reconcile(data: SharedPreferences, installed: Map<String, InstalledRow>) {
+        val editor = data.edit()
+        var dirty = false
+        // 仅清理本模块曾经确认的包。厂商接管后的开关值完全由原生维护。
+        for (key in data.all.keys.filter { it.startsWith(MARKER) }) {
+            val pkg = key.removePrefix(MARKER)
+            val row = installed[pkg]
+            if (row != null && data.state(row.candidate, pkg in vendor).isEnabledForCurrentToken) continue
+            editor.remove(key)
+            if (pkg !in vendor && !pkg.startsWith("persist.sys.") && data.getString(pkg, null) == "true") {
+                editor.putString(pkg, "false")
+            }
+            dirty = true
+        }
+        for ((pkg, row) in installed) {
+            if (data.state(row.candidate, pkg in vendor).resetNative) {
+                editor.putString(pkg, "false")
+                dirty = true
+            }
+        }
+        if (dirty) check(editor.commit())
+    }
+
+    fun displayedRow(fragment: Any, key: String, selection: MonitorSelection): InstalledRow? {
+        val rendered = displayed ?: return null
+        if (page.get() !== fragment || rendered.snapshot !== selection.current()) return null
+        val row = rendered.byKey[key] ?: return null
+        if (published?.byKey?.get(key) != row) return null
+        return row.takeIf { selection.verified()?.rows?.get(it.entry.packageName) == it }
+    }
+
+    /** 宿主返回接受且已按包写入字符串之后，才可能产生本轮标识。 */
+    fun changed(context: Context, row: InstalledRow, enabled: Boolean, selection: MonitorSelection) {
+        val data = context.data()
+        val pkg = row.entry.packageName
+        val accepted = enabled && selection.verified()?.rows?.get(pkg) == row &&
+            row.present(context.packageManager) && data.getString(pkg, null) == "true" &&
+            data.globalEnabled() && data.privacyAgreed() && !host.blocked(context, pkg)
+        val editor = data.edit()
+        if (accepted) editor.putString(MARKER + pkg, row.candidate.token) else editor.remove(MARKER + pkg)
+        if (!editor.commit()) {
+            editor.remove(MARKER + pkg).apply()
+            error("保存本轮开关失败")
+        }
+    }
+}

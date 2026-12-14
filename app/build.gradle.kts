@@ -1,8 +1,19 @@
+import java.security.MessageDigest
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.kotlin.serialization)
 }
+
+// 同版本号的本地重编也必须能识别尚未重启的旧进程。
+val inputDigest = MessageDigest.getInstance("SHA-256")
+val moduleInputs = fileTree("src/main") + files("build.gradle.kts", "../gradle/libs.versions.toml")
+moduleInputs.sortedBy { it.relativeTo(rootDir).path }.forEach {
+    inputDigest.update(it.relativeTo(rootDir).invariantSeparatorsPath.toByteArray())
+    inputDigest.update(MessageDigest.getInstance("SHA-256").digest(it.readBytes()))
+}
+val receiverBuild = inputDigest.digest().joinToString("") { "%02x".format(it) }
 
 android {
     namespace = "im.ixz.mirecorderextender"
@@ -15,6 +26,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "RECEIVER_BUILD", "\"$receiverBuild\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -24,6 +36,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 }
