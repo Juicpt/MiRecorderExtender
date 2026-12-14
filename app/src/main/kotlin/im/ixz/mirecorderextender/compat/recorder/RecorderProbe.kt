@@ -8,6 +8,8 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ComponentInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.os.Process
+import android.os.UserHandle
 import im.ixz.mirecorderextender.core.Check
 import im.ixz.mirecorderextender.core.Check.Status
 
@@ -134,14 +136,21 @@ object RecorderProbe {
         query: (Intent, PackageManager.ResolveInfoFlags) -> List<ResolveInfo>,
     ): ActivityInfo? = query(explicitSettings(), PackageManager.ResolveInfoFlags.of(0)).singleOrNull()?.activityInfo
 
-    fun settingsIntent(context: Context): Intent? = settingsIntent(context.packageManager::queryIntentActivities) {
-        context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
-    }
+    internal fun isPrimaryUser(processUser: UserHandle = Process.myUserHandle()) =
+        processUser == UserHandle.getUserHandleForUid(0)
+
+    fun settingsIntent(context: Context): Intent? = settingsIntent(
+        query = context.packageManager::queryIntentActivities,
+        granted = { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED },
+    )
 
     internal fun settingsIntent(
         query: (Intent, PackageManager.ResolveInfoFlags) -> List<ResolveInfo>,
         granted: (String) -> Boolean,
+        processUser: UserHandle = Process.myUserHandle(),
     ): Intent? = runCatching {
+        // 目录加载中或超时时没有可信的用户标记，启动入口直接核对进程所属用户。
+        if (!isPrimaryUser(processUser)) return null
         val entry = querySettingsEntry(query) ?: return null
         val owner = entry.applicationInfo ?: return null
         if (!entry.enabled || !owner.enabled || owner.packageName != MONITOR_PACKAGE ||

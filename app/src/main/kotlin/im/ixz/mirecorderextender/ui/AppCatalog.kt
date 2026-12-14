@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Process
-import android.os.UserHandle
 import android.provider.Settings
 import im.ixz.mirecorderextender.compat.framework.hyperos4.FrameworkProfile
 import im.ixz.mirecorderextender.compat.recorder.RecorderFacts
@@ -100,7 +98,7 @@ object AppCatalog {
             installedIdentity(context.packageManager, identity.packageName) == identity
 
     fun read(context: Context): Catalog {
-        if (Process.myUserHandle() != UserHandle.getUserHandleForUid(0)) {
+        if (!RecorderProbe.isPrimaryUser()) {
             return Catalog(emptyList(), primaryUser = false, visible = false)
         }
         val facts = runCatching { RecorderProbe.inspect(context) }.getOrDefault(RecorderFacts(null))

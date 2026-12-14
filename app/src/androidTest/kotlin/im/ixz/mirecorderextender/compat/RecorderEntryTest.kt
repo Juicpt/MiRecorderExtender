@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.ResolveInfo
+import android.os.UserHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import im.ixz.mirecorderextender.compat.recorder.RecorderProbe
 import org.junit.Assert.assertEquals
@@ -41,6 +42,24 @@ class RecorderEntryTest {
             enabled = true
             exported = true
         }
+    }
+
+    @Test
+    fun secondaryUserCannotLaunchBeforeCatalogIsReady() {
+        var queries = 0
+        var launches = 0
+        val intent = RecorderProbe.settingsIntent(
+            query = { _, _ ->
+                queries++
+                listOf(entry())
+            },
+            granted = { true },
+            processUser = UserHandle.getUserHandleForUid(1_010_001),
+        )
+        intent?.let { launches++ }
+        assertEquals(0, launches)
+        assertEquals(0, queries)
+        assertNull(intent)
     }
 
     @Test

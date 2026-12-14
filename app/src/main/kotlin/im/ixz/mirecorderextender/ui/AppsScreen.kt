@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import im.ixz.mirecorderextender.R
+import im.ixz.mirecorderextender.compat.recorder.RecorderProbe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -86,6 +87,7 @@ fun AppsScreen(state: AppsState, onAction: (AppsAction) -> Unit, openSettings: (
 @Composable
 private fun Home(state: AppsState, onAction: (AppsAction) -> Unit, openSettings: () -> Boolean) {
     val catalog = state.catalog
+    val primaryUser = catalog?.primaryUser != false && RecorderProbe.isPrimaryUser()
     val apps = remember(catalog, state.connection.snapshot) { catalog?.selected(state.connection.snapshot).orEmpty() }
     val list = rememberLazyListState()
     var manual by remember { mutableStateOf(false) }
@@ -101,7 +103,7 @@ private fun Home(state: AppsState, onAction: (AppsAction) -> Unit, openSettings:
                 autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 26.sp), maxLines = 1,
             )
             HealthCard(state.health) { onAction(AppsAction.Recheck) }
-            if (catalog?.primaryUser == false) return@item
+            if (!primaryUser) return@item
             val message = when (state.notice) {
                 Notice.ADDED -> R.string.saved_add
                 Notice.REMOVED -> R.string.saved_remove
@@ -132,7 +134,7 @@ private fun Home(state: AppsState, onAction: (AppsAction) -> Unit, openSettings:
                 }
             }
         }
-        if (catalog?.primaryUser == false) return@LazyColumn
+        if (!primaryUser) return@LazyColumn
         if (apps.isEmpty()) item {
             val message = when {
                 catalog == null -> R.string.loading
