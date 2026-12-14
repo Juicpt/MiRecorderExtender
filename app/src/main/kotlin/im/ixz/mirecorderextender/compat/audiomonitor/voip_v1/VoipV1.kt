@@ -24,9 +24,8 @@ internal class VoipV1(
     private val log: HookLog,
 ) {
     private val gate = SessionGate()
-    private val commandObserver = ServiceObservation { pkg, direct ->
-        runCatching { gate.serviceResult(pkg, host.activePackage(), direct) }
-            .onFailure { selection.failed("服务归属核验失败") }
+    private val commandObserver = ServiceObservation(gate) {
+        runCatching { host.activePackage() }.onFailure { selection.failed("服务归属核验失败") }.getOrNull()
     }
     private val system = host.supportedPackages()
     private val enterprise = host.enterpriseActive()
@@ -45,7 +44,7 @@ internal class VoipV1(
             bind(host.command, ::observeCommand),
             bind(host.allowed, ::observeAllowed),
             bind(host.destroy) {
-                gate.displaceExtension()
+                commandObserver.destroyed(it.thisObject)
                 it.proceed()
             },
             bind(host.call, ::probe),
@@ -135,23 +134,19 @@ internal class VoipV1(
         val intent = chain.getArg(1) as? Intent ?: return chain.proceed()
         if (intent.action != ACTION || enterprise) return chain.proceed()
         val pkg = intent.getStringExtra("pkg") ?: return chain.proceed()
+        val state = intent.getIntExtra("state", -1)
+        val event = VoipEvent(0, pkg, intent.getIntExtra("sessionId", -1), intent.getIntExtra("source", -1), state == 3)
         val decision = runCatching {
-            decide(chain.getArg(0) as Context, intent, pkg)
+            decide(chain.getArg(0) as Context, event, state)
         }.onFailure { selection.failed("接收事件核验失败") }.getOrDefault(
             if (pkg in system && settings.vendorEntry(pkg) == true) Decision.NATIVE else Decision.IGNORE,
         )
         if (decision == Decision.IGNORE) return null
-        try {
-            return chain.proceed()
-        } catch (failure: Throwable) {
-            if (decision == Decision.ACCEPT) gate.displaceExtension()
-            throw failure
-        }
+        return commandObserver.forward(event, decision) { chain.proceed() }
     }
 
-    private fun decide(context: Context, intent: Intent, pkg: String): Decision {
-        val state = intent.getIntExtra("state", -1)
-        val event = VoipEvent(0, pkg, intent.getIntExtra("sessionId", -1), intent.getIntExtra("source", -1), state == 3)
+    private fun decide(context: Context, event: VoipEvent, state: Int): Decision {
+        val pkg = event.packageName
         // 已接受的结束和已拒绝的配对在配置、授权与云名单之前处理。
         if (state == 1 && gate.wasExtension(event)) {
             val paired = gate.decide(event, false)
@@ -174,6 +169,7 @@ internal class VoipV1(
     }
 
     private fun permits(context: Context, pkg: String): Boolean {
+        if (!commandObserver.accepting) return false
         val verified = selection.verified() ?: return false
         if (!readiness.generation.ready(verified.snapshot)) return false
         val row = verified.rows[pkg]?.takeIf(settings::includes) ?: return false

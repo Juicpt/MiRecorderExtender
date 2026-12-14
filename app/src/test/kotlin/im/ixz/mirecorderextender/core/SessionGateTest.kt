@@ -27,11 +27,33 @@ class SessionGateTest {
         assertEquals(Decision.IGNORE, gate.decide(stop, false))
     }
 
+    @Test fun samePackageNativeRequestDoesNotMakeOurOwnCommandNative() {
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        assertEquals(Decision.NATIVE, gate.decide(start.copy(sessionId = 12, native = true), false))
+        gate.serviceResult(gate.dispatch(native = false), accepted = true, "example.chat", "example.chat")
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun lateCommandCannotRevokeANewerSessionOfTheSamePackage() {
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        val previous = gate.dispatch(native = true)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+        assertEquals(Decision.ACCEPT, gate.decide(start.copy(sessionId = 23), true))
+        gate.serviceResult(previous, true, "example.chat", "example.chat")
+        assertEquals(Decision.ACCEPT, gate.decide(stop.copy(sessionId = 23), false))
+    }
+
+    @Test fun rejectedExtensionDoesNotOwnAStop() {
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        gate.serviceResult(gate.dispatch(native = false), false, "example.chat", "")
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+    }
+
     @Test fun rejectedNativeCommandLeavesExtensionStopOwned() {
         assertEquals(Decision.ACCEPT, gate.decide(start, true))
         val other = start.copy(native = true, packageName = "native.chat", sessionId = 12)
         assertEquals(Decision.NATIVE, gate.decide(other, false))
-        gate.serviceResult("native.chat", "example.chat", toolbox = false)
+        gate.serviceResult(gate.dispatch(native = true), accepted = false, "native.chat", "example.chat")
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
         assertEquals(Decision.NATIVE, gate.decide(other.copy(starting = false), false))
     }
@@ -46,7 +68,7 @@ class SessionGateTest {
         val native = start.copy(native = true, packageName = "native.chat")
         assertEquals(Decision.ACCEPT, gate.decide(start, true))
         assertEquals(Decision.NATIVE, gate.decide(native, false))
-        gate.serviceResult("native.chat", "native.chat", toolbox = false)
+        gate.serviceResult(gate.dispatch(native = true), accepted = true, "native.chat", "native.chat")
         assertEquals(Decision.NATIVE, gate.decide(native.copy(sessionId = 12), false))
         assertEquals(Decision.IGNORE, gate.decide(stop, false))
         assertEquals(Decision.NATIVE, gate.decide(native.copy(starting = false), false))
@@ -57,7 +79,7 @@ class SessionGateTest {
 
     @Test fun samePackageToolboxTakesOwnershipWithoutConsumingNativeStop() {
         assertEquals(Decision.ACCEPT, gate.decide(start, true))
-        gate.serviceResult("example.chat", "example.chat", toolbox = true)
+        gate.serviceResult(gate.dispatch(native = true), accepted = true, "example.chat", "example.chat")
         assertEquals(Decision.IGNORE, gate.decide(stop, false))
         assertEquals(Decision.NATIVE, gate.decide(stop.copy(native = true), false))
     }

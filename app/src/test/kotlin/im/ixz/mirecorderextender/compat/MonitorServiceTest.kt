@@ -14,17 +14,105 @@ class MonitorServiceTest {
     private val gate = SessionGate()
     private val start = VoipEvent(0, "example.chat", 41, 7, true)
     private val stop = start.copy(starting = false)
-    private val observation = ServiceObservation { pkg, direct ->
-        gate.serviceResult(pkg, "example.chat", direct)
+    private val observation = ServiceObservation(gate) { "example.chat" }
+
+    private fun forward(event: VoipEvent) {
+        val decision = gate.decide(event, true)
+        assertEquals(if (event.native) Decision.NATIVE else Decision.ACCEPT, decision)
+        observation.forward(event, decision) { Unit }
+    }
+
+    private fun command(allowed: Boolean, target: Any = service) {
+        observation.command(target, "example.chat", 7, 3) {
+            observation.allowed(target, "example.chat", 7, 3, allowed)
+        }
     }
 
     private fun overlap() {
+        forward(start)
+        forward(start.copy(sessionId = 42, native = true))
+    }
+
+    @Test fun twoReceivesBeforeEitherCommandKeepTheExtensionWhenNativeIsRejected() {
+        overlap()
+        command(true)
+        command(false)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun acceptedLaterNativeCommandTakesOverTheStop() {
+        overlap()
+        command(true)
+        command(true)
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+    }
+
+    @Test fun failedReceiverIsNotQueuedAndRejectionConsumesExactlyOneRecord() {
+        forward(start)
+        command(true)
+        val other = start.copy(native = true, packageName = "other.chat", sessionId = 44)
+        assertEquals(Decision.NATIVE, gate.decide(other, false))
+        assertThrows(IllegalStateException::class.java) {
+            observation.forward(other, Decision.NATIVE) { error("startService failed") }
+        }
+        forward(start.copy(sessionId = 42, native = true))
+        forward(start.copy(sessionId = 43, native = true))
+        command(false)
+        command(true)
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+        assertEquals(true, observation.accepting)
+    }
+
+    @Test fun failedExtensionDispatchHasNoStopAndCanBeFollowedByAnotherStart() {
         assertEquals(Decision.ACCEPT, gate.decide(start, true))
-        assertEquals(Decision.NATIVE, gate.decide(start.copy(sessionId = 42, native = true), false))
+        assertThrows(IllegalStateException::class.java) {
+            observation.forward(start, Decision.ACCEPT) { error("receiver failed") }
+        }
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+        forward(start.copy(sessionId = 99))
+        command(true)
+        assertEquals(Decision.ACCEPT, gate.decide(stop.copy(sessionId = 99), false))
+    }
+
+    @Test fun outOfOrderServiceCommandCannotClaimOwnershipUntilRecreated() {
+        forward(start)
+        observation.command(service, "other.chat", 7, 3) {
+            observation.allowed(service, "other.chat", 7, 3, true)
+        }
+        command(true)
+        assertEquals(false, observation.accepting)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+        observation.destroyed(service)
+        assertEquals(true, observation.accepting)
+    }
+
+    @Test fun overflowPreservesStopAndDoesNotRealignOnALaterCommand() {
+        forward(start)
+        val native = start.copy(sessionId = 42, native = true)
+        repeat(150) { forward(native) }
+        command(true)
+        assertEquals(false, observation.accepting)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+        observation.destroyed(service)
+        assertEquals(true, observation.accepting)
+    }
+
+    @Test fun destroyedServiceCannotConsumeNewReceiversOrTransferTheirStops() {
+        forward(start)
+        observation.destroyed(service)
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+        val replacement = Any()
+        forward(start.copy(sessionId = 43))
+        command(false, service)
+        command(true, replacement)
+        assertEquals(true, observation.accepting)
+        assertEquals(Decision.ACCEPT, gate.decide(stop.copy(sessionId = 43), false))
     }
 
     @Test fun samePackageRejectionKeepsTheOriginalStop() {
-        overlap()
+        forward(start)
+        command(true)
+        forward(start.copy(sessionId = 42, native = true))
         var calls = 0
         val result = observation.command(service, "example.chat", 7, 3) {
             ++calls
@@ -37,7 +125,9 @@ class MonitorServiceTest {
     }
 
     @Test fun acceptedSamePackageCommandRejectsOldStop() {
-        overlap()
+        forward(start)
+        command(true)
+        forward(start.copy(sessionId = 42, native = true))
         observation.command(service, "example.chat", 7, 3) {
             observation.allowed(service, "example.chat", 7, 3, true)
         }
@@ -45,7 +135,9 @@ class MonitorServiceTest {
     }
 
     @Test fun unrelatedAndMissingResultsCannotClaimOwnership() {
-        overlap()
+        forward(start)
+        command(true)
+        forward(start.copy(sessionId = 42, native = true))
         observation.allowed(service, "example.chat", 7, 3, true)
         observation.command(service, "example.chat", 7, 3) {
             observation.allowed(Any(), "example.chat", 7, 3, true)
@@ -58,7 +150,9 @@ class MonitorServiceTest {
     }
 
     @Test fun hostExceptionIsNotRetriedAndNestedFramesAreRestored() {
-        overlap()
+        forward(start)
+        command(true)
+        forward(start.copy(sessionId = 42, native = true))
         var calls = 0
         val failure = IllegalStateException("service failed")
         val thrown = assertThrows(IllegalStateException::class.java) {

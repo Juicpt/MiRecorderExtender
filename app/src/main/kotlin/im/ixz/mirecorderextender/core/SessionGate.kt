@@ -38,7 +38,7 @@ class SessionGate {
         }
         if (event.starting && eligible && extension == null && !uncertain &&
             nativeSessions.isEmpty() && key !in retired) {
-            extension = key
+            extension = key.copy()
             return Decision.ACCEPT
         }
         retire(key)
@@ -52,12 +52,18 @@ class SessionGate {
         return extension == key || key in retired
     }
 
-    // 广播只是请求。只有服务实际切换了活动包，或已接纳同包的原生命令，才交出停止权。
+    internal class Dispatch(val owner: VoipEvent?, val native: Boolean)
+
     @Synchronized
-    fun serviceResult(requested: String?, active: String, toolbox: Boolean) {
-        val owner = extension ?: return
-        if (active.isEmpty() || requested != active) return
-        if (owner.packageName != active || toolbox || nativeSessions.any { it.packageName == active }) {
+    internal fun dispatch(native: Boolean) = Dispatch(extension, native)
+
+    // 只处理本条命令派发时的会话，不用其他已到达的原生广播推断命令归属。
+    @Synchronized
+    internal fun serviceResult(dispatch: Dispatch, accepted: Boolean, requested: String?, active: String?) {
+        if (dispatch.owner == null || dispatch.owner !== extension) return
+        if (dispatch.native) {
+            if (accepted && !active.isNullOrEmpty() && requested == active) displaceExtension()
+        } else if (!accepted && dispatch.owner.packageName == requested) {
             displaceExtension()
         }
     }
