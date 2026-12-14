@@ -6,3 +6,16 @@
 *.iml
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.pk8
+*.apk
+*.idsig
+*.aab
+*.keystore.*
+*.jks.*
+keystore.properties
+.env
+.env.*
