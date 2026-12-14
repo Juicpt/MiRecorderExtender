@@ -73,9 +73,9 @@ class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
     fun accept(next: Snapshot): Boolean {
         if (needsRebind) return false
         if (next.revision !in 1 until Long.MAX_VALUE) return invalidate(null)
-        if (next.revision < visible.revision) return false
-        if (next.revision == visible.revision && next == visible) return false
-        if (next.revision == visible.revision || !next.valid()) return invalidate(next.revision)
+        if (!next.valid()) return invalidate(next.revision)
+        if (next.revision < visible.revision || next == visible) return false
+        if (next.revision == visible.revision) return invalidate(next.revision)
         visible = next.frozen()
         return true
     }
@@ -88,11 +88,10 @@ class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
         return if (next == null) invalidate(rejectedRevision(value)) else accept(next)
     }
 
-    // 空快照保留已拒绝的修订号。无法确认顺序时，须等宿主重建后从可信来源重新加载。
+    // 损坏即清空资格，保留最高修订号。无法确认顺序时，须等宿主重建后从可信来源重新加载。
     private fun invalidate(revision: Long?): Boolean {
-        if (revision != null && revision < visible.revision) return false
         if (revision == null) needsRebind = true
-        visible = Snapshot(revision ?: visible.revision, emptyList())
+        visible = Snapshot(maxOf(visible.revision, revision ?: 0L), emptyList())
         return false
     }
 }

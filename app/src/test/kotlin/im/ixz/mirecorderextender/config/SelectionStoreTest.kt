@@ -106,6 +106,29 @@ class SelectionStoreTest {
         }
     }
 
+    @Test fun damagedOlderValueDisablesCurrentSelection() {
+        checkOlderDamage { load(encodeSnapshot(it)) }
+    }
+
+    @Test fun invalidOlderTypedSnapshotDisablesCurrentSelection() {
+        checkOlderDamage { accept(it) }
+    }
+
+    private fun checkOlderDamage(read: SelectionStore.(Snapshot) -> Boolean) {
+        val reader = SelectionStore()
+        val third = removed.add(app)
+        val fourth = third.copy(revision = 4)
+        assertTrue(reader.read(third))
+        assertFalse(reader.read(removed))
+        assertEquals(third, reader.current())
+        assertFalse(reader.read(Snapshot(2, listOf(first.copy(token = "")))))
+        assertEquals(Snapshot(3, emptyList()), reader.current())
+        assertFalse(reader.read(third))
+        assertTrue(reader.current().entries.isEmpty())
+        assertTrue(reader.read(fourth))
+        assertEquals(fourth, reader.current())
+    }
+
     @Test fun invalidTypedSnapshotAlsoRejectsEarlierRevisions() {
         val reader = SelectionStore()
         assertTrue(reader.accept(confirmed))
