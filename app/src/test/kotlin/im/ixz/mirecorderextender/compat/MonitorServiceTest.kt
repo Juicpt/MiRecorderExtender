@@ -91,6 +91,14 @@ class MonitorServiceTest {
         assertEquals(false, observation.accepting)
     }
 
+    private fun overflowWithExtensionPending() {
+        forward(start)
+        repeat(128) {
+            forward(start.copy(packageName = "other.chat", sessionId = 42 + it, native = true))
+        }
+        assertEquals(false, observation.accepting)
+    }
+
     @Test fun mismatchAlonePreservesTheOriginalStopAndSuspendsNewExtensions() {
         acceptedThenMismatch()
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
@@ -118,6 +126,48 @@ class MonitorServiceTest {
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
         observation.destroyed(service)
         assertEquals(true, observation.accepting)
+    }
+
+    @Test fun overflowKeepsTheStopWhenThePendingExtensionIsAccepted() {
+        overflowWithExtensionPending()
+        command(true)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+        assertEquals(false, observation.accepting)
+    }
+
+    @Test fun overflowDropsTheStopWhenThePendingExtensionIsRejected() {
+        overflowWithExtensionPending()
+        command(false)
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+    }
+
+    @Test fun overflowPreservesTheExtensionAtTheEndOfTheKnownPrefix() {
+        repeat(127) {
+            val native = start.copy(sessionId = 42 + it, native = true)
+            forward(native)
+            forward(native.copy(starting = false))
+        }
+        forward(start)
+        forward(start.copy(sessionId = 169, native = true))
+        assertEquals(false, observation.accepting)
+        repeat(127) { command(false) }
+        command(true)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun acceptedMismatchWithinOverflowPrefixCancelsTheOriginalStop() {
+        overflowWithExtensionPending()
+        command(true)
+        command(true) // 队首应为 other.chat，此时同包命令已无法配对。
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+    }
+
+    @Test fun acceptedTakeoverAfterOverflowPrefixIsExhaustedCancelsTheOriginalStop() {
+        acceptedThenOverflow()
+        repeat(128) { command(false) }
+        command(true)
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+        assertEquals(false, observation.accepting)
     }
 
     @Test fun acceptedSamePackageTakeoverAfterOverflowCancelsTheOriginalStop() {

@@ -30,15 +30,10 @@ internal class ServiceObservation(private val gate: SessionGate, private val act
             gate.serviceResult(dispatch, false, event.packageName, null)
             throw failure
         }
-        if (pending.size >= 128) suspendMatching()
+        // 溢出只影响队尾之后的记录。暂停新增，已记录的命令仍可按序配对。
+        if (pending.size >= 128) accepting = false
         else pending.addLast(Pending(event.packageName, event.source, dispatch))
         return result
-    }
-
-    private fun suspendMatching() {
-        // 丢弃任一旧项后同包命令都可能错位。暂停新增，但仍须观察原生接管。
-        pending.clear()
-        accepting = false
     }
 
     private fun match(service: Any, pkg: String?, source: Int, state: Int): SessionGate.Dispatch? {
@@ -48,11 +43,11 @@ internal class ServiceObservation(private val gate: SessionGate, private val act
         if (bound == null) boundService = WeakReference(service)
         if (state == 6 || state == 7) return gate.dispatch(native = true)
         if (state != 3) return null
-        // 服务不带会话号。无法证明是扩展自己的命令时，优先保护实际获准且活动包吻合的原生会话。
-        if (!accepting) return gate.dispatch(native = true)
         val first = pending.removeFirstOrNull()
         if (first == null || first.pkg != pkg || first.source != source) {
-            suspendMatching()
+            // 服务不带会话号。队首失配或记录耗尽后，优先保护实际获准且活动包吻合的原生会话。
+            pending.clear()
+            accepting = false
             return gate.dispatch(native = true)
         }
         return first.dispatch
