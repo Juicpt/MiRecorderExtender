@@ -7,7 +7,6 @@ import im.ixz.mirecorderextender.core.Candidate
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.status.maskOf
 import java.lang.ref.WeakReference
-import java.util.concurrent.atomic.AtomicInteger
 
 private const val MARKER = "${MonitorSelection.PREFIX}switch/"
 private const val OPEN = "persist.sys.voip_record.open"
@@ -36,18 +35,35 @@ internal class MonitorListSnapshot(
 }
 
 internal class MonitorListPublication {
-    private val initializing = AtomicInteger()
+    private var initializing = 0
+    private var generation = 0L
     @Volatile var snapshot: MonitorListSnapshot? = null
-        get() = if (initializing.get() == 0) field else null
+        private set
+
+    @Synchronized
+    fun invalidate(): Long {
+        snapshot = null
+        return ++generation
+    }
+
+    @Synchronized
+    fun publish(update: Long, next: MonitorListSnapshot) {
+        if (initializing == 0 && generation == update) snapshot = next
+    }
 
     fun <T> initialize(proceed: () -> T, refresh: () -> Unit): T {
-        // 原生方法会先修改数组。进入时即隐藏旧结果，退出时丢弃期间重入发布的中间结果。
-        initializing.incrementAndGet()
+        // 进入和退出均换代，拒绝初始化之前或期间开始、随后才完成的旧更新。
+        synchronized(this) {
+            initializing++
+            invalidate()
+        }
         val result = try {
             proceed()
         } finally {
-            snapshot = null
-            initializing.decrementAndGet()
+            synchronized(this) {
+                invalidate()
+                initializing--
+            }
         }
         refresh()
         return result
@@ -69,14 +85,14 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
     // Provider 不初始化原生名单。首次需要区分厂商接管与单侧支持时，让宿主初始化本机配置。
     fun ensureVendor(context: Context) {
         if (vendor == null || !host.lists.initialized()) {
-            publication.snapshot = null
+            publication.invalidate()
             vendor = host.lists.vendorPackages { host.initialize.invoke(null, context.applicationContext) }
         }
     }
 
     /** 仅在主线程进入原生页面或更新云配置。冷启动时宿主可能还没有初始化任何数组。 */
     fun update(context: Context, verified: Verified?, redraw: Boolean = false) {
-        publication.snapshot = null
+        val update = publication.invalidate()
         check(Looper.myLooper() == Looper.getMainLooper())
         vendor = host.lists.vendorPackages()
         val currentVendor = vendor ?: return
@@ -90,9 +106,9 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
         }.toMap()
         published = Rows(verified?.snapshot, byKey)
         if (verified != null) {
-            publication.snapshot = runCatching {
-                MonitorListSnapshot(verified, byKey.values, system, currentVendor)
-            }.getOrNull()
+            runCatching {
+                publication.publish(update, MonitorListSnapshot(verified, byKey.values, system, currentVendor))
+            }
         }
         val fragment = page.get()
         if (redraw && fragment != null && host.resumed.invoke(fragment) == true) host.refresh.invoke(fragment)

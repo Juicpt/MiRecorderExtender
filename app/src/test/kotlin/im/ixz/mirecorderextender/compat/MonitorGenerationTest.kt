@@ -12,6 +12,9 @@ import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.hook.Readiness
 import im.ixz.mirecorderextender.status.HostState
 import im.ixz.mirecorderextender.status.Mask
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -46,7 +49,7 @@ class MonitorGenerationTest {
         arm()
         val publication = MonitorListPublication()
         fun read() = peekAudio({ selection }, { verified }, generation) { publication.snapshot }
-        publication.snapshot = MonitorListSnapshot(verified, rows.values, emptySet(), emptySet())
+        publication.publish(publication.invalidate(), MonitorListSnapshot(verified, rows.values, emptySet(), emptySet()))
         assertEquals(Mask(3, 0), read()?.mask)
         val vendor = mutableSetOf<String>()
         val result = Any()
@@ -58,7 +61,7 @@ class MonitorGenerationTest {
             result
         }) {
             assertEquals(HostState.LIST_UNKNOWN, read()?.state)
-            publication.snapshot = MonitorListSnapshot(verified, rows.values, emptySet(), vendor)
+            publication.publish(publication.invalidate(), MonitorListSnapshot(verified, rows.values, emptySet(), vendor))
         }
         assertSame(result, actual)
         assertEquals(1, calls)
@@ -70,7 +73,8 @@ class MonitorGenerationTest {
                 calls++
                 assertEquals(HostState.LIST_UNKNOWN, read()?.state)
                 publication.initialize({ Unit }) {
-                    publication.snapshot = MonitorListSnapshot(verified, rows.values, emptySet(), vendor)
+                    val update = publication.invalidate()
+                    publication.publish(update, MonitorListSnapshot(verified, rows.values, emptySet(), vendor))
                 }
                 assertEquals(HostState.LIST_UNKNOWN, read()?.state)
                 throw failure
@@ -80,6 +84,55 @@ class MonitorGenerationTest {
         assertEquals(2, calls)
         assertEquals(HostState.LIST_UNKNOWN, read()?.state)
         assertTrue(generation.ready(selection))
+    }
+
+    @Test fun earlierUpdateCannotRepublishAfterAnotherThreadFailedInitialization() {
+        arm()
+        val publication = MonitorListPublication()
+        fun read() = peekAudio({ selection }, { verified }, generation) { publication.snapshot }
+        val vendor = mutableSetOf<String>()
+        val previous = publication.invalidate()
+        val previousVendor = vendor.toSet()
+        val failure = IllegalStateException("host failure")
+        val rejected = FutureTask {
+            assertThrows(IllegalStateException::class.java) {
+                publication.initialize({
+                    vendor.add(app.packageName)
+                    throw failure
+                }) { error("unexpected refresh") }
+            }
+        }
+        thread { rejected.run() }
+        assertSame(failure, rejected.get(5, TimeUnit.SECONDS))
+        publication.publish(previous, MonitorListSnapshot(verified, rows.values, emptySet(), previousVendor))
+        assertEquals(HostState.LIST_UNKNOWN, read()?.state)
+        publication.publish(publication.invalidate(), MonitorListSnapshot(verified, rows.values, emptySet(), vendor))
+        assertEquals(Mask(2, 0), read()?.mask)
+    }
+
+    @Test fun concurrentUpdateStartedDuringInitializationCannotOutliveItOrReplaceNewerRows() {
+        arm()
+        val publication = MonitorListPublication()
+        fun read() = peekAudio({ selection }, { verified }, generation) { publication.snapshot }
+        val stale = MonitorListSnapshot(verified, rows.values, emptySet(), emptySet())
+        val delayed = publication.initialize({
+            val reentrant = FutureTask {
+                publication.initialize({ Unit }) {
+                    publication.publish(publication.invalidate(), stale)
+                    assertEquals(HostState.LIST_UNKNOWN, read()?.state)
+                }
+                publication.invalidate()
+            }
+            thread { reentrant.run() }
+            reentrant.get(5, TimeUnit.SECONDS)
+        }) {}
+        publication.publish(delayed, stale)
+        assertEquals(HostState.LIST_UNKNOWN, read()?.state)
+        val earlier = publication.invalidate()
+        val latest = publication.invalidate()
+        publication.publish(latest, MonitorListSnapshot(verified, rows.values, emptySet(), setOf(app.packageName)))
+        publication.publish(earlier, stale)
+        assertEquals(Mask(2, 0), read()?.mask)
     }
 
     @Test fun listLost() {
