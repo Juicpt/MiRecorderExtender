@@ -15,6 +15,8 @@ import im.ixz.mirecorderextender.core.NativeEntry
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.hook.Readiness
 import im.ixz.mirecorderextender.hook.recordingsEnded
+import im.ixz.mirecorderextender.status.HostEvidence
+import im.ixz.mirecorderextender.status.HostState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -41,6 +43,28 @@ internal data class Verified(val snapshot: Snapshot, val rows: Map<String, Insta
         }
 }
 
+/** 只读后台采样。名单未知时由用户打开设置触发原生初始化，诊断不代为触发。 */
+internal fun peekAudio(
+    current: () -> Snapshot,
+    verified: () -> Verified?,
+    generation: MonitorGeneration,
+    list: () -> MonitorListSnapshot?,
+): HostEvidence? = runCatching {
+    val snapshot = current()
+    val rows = verified()
+    val ready = generation.ready(snapshot)
+    val published = list()
+    val tag = Readiness.tag(snapshot) ?: return null
+    val evidence = when {
+        !ready || rows?.snapshot !== snapshot || rows.rows.isEmpty() -> HostEvidence(tag, HostState.NOT_READY)
+        published?.verified !== rows -> HostEvidence(tag, HostState.LIST_UNKNOWN)
+        else -> HostEvidence(tag, HostState.READY, published.mask)
+    }
+    evidence.takeIf {
+        current() === snapshot && verified() === rows && list() === published && generation.ready(snapshot) == ready
+    }
+}.getOrNull()
+
 internal class MonitorSelection(
     preferences: (String) -> SharedPreferences,
     private val host: VoipContracts,
@@ -58,6 +82,9 @@ internal class MonitorSelection(
     fun start() = reader.refresh()
     fun current() = reader.current()
     fun verified() = verified?.takeIf { it.snapshot === current() }
+
+    fun peek(settings: MonitorSettings): HostEvidence? =
+        peekAudio(::current, { verified() }, generation) { settings.listSnapshot }
 
     fun checkEnded(sessions: Set<Int>, done: (Boolean) -> Unit) {
         worker.launch {

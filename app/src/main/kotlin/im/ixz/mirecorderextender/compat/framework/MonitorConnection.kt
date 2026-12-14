@@ -4,6 +4,9 @@ import android.os.IBinder
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.hook.HookLog
 import im.ixz.mirecorderextender.hook.Readiness
+import im.ixz.mirecorderextender.status.HostEvidence
+import im.ixz.mirecorderextender.status.HostState
+import im.ixz.mirecorderextender.status.maskOf
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -72,6 +75,21 @@ internal class MonitorConnection(
 
     private fun active(state: Generation) = current() === state.snapshot && generation.get() === state
 
+    /** 后台诊断不经过事件入口。采样期间若凭据交接、收窄或失效，丢弃这一份结果。 */
+    fun peek(): HostEvidence? = runCatching {
+        val state = generation.get() ?: return null
+        if (!active(state)) return null
+        val link = state.link
+        val verified = link?.sample()
+        val tag = Readiness.tag(state.snapshot) ?: return null
+        val evidence = if (verified == null || verified.entries.isEmpty()) {
+            HostEvidence(tag, HostState.NOT_READY)
+        } else {
+            HostEvidence(tag, HostState.READY, maskOf(state.snapshot, verified.entries))
+        }
+        evidence.takeIf { active(state) && state.link === link && link?.sample() === verified }
+    }.getOrNull()
+
     private fun attempt(state: Generation, index: Int, refreshing: Link? = null) {
         if (!active(state) || state.link !== refreshing) return
         val accepted = runCatching {
@@ -109,6 +127,9 @@ internal class MonitorConnection(
         @Volatile private var available = Snapshot.EMPTY
         private var refreshAfter = Long.MAX_VALUE
         private val requested = AtomicBoolean()
+
+        fun sample(): Snapshot? =
+            if (binder.isBinderAlive && active(state) && state.link === this && !dead) available else null
 
         fun verified(name: String): Snapshot {
             if (dead) return Snapshot.EMPTY

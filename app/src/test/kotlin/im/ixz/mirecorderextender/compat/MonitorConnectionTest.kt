@@ -8,9 +8,13 @@ import im.ixz.mirecorderextender.compat.framework.verifiedInstallations
 import im.ixz.mirecorderextender.core.AppIdentity
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.hook.HookLog
+import im.ixz.mirecorderextender.hook.Readiness
+import im.ixz.mirecorderextender.status.HostState
+import im.ixz.mirecorderextender.status.Mask
 import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,6 +29,7 @@ class MonitorConnectionTest {
     private val active = mutableSetOf<IBinder.DeathRecipient>()
     private var dieOnLink = false
     private var alive = true
+    private var onAlive: (() -> Unit)? = null
     private var onUnlink: (() -> Unit)? = null
     private val binder = Proxy.newProxyInstance(
         javaClass.classLoader, arrayOf(IBinder::class.java),
@@ -41,7 +46,10 @@ class MonitorConnectionTest {
                 onUnlink?.invoke()
                 active.remove(listener)
             }
-            "isBinderAlive" -> alive
+            "isBinderAlive" -> {
+                onAlive?.invoke()
+                alive
+            }
             else -> error(method.name)
         }
     } as IBinder
@@ -49,6 +57,7 @@ class MonitorConnectionTest {
     private val monitor = MonitorGeneration()
     private val invalidations = mutableListOf<() -> Unit>()
     private var onProbe: ((() -> Unit) -> Unit)? = null
+    private var beforeRestriction: (((Snapshot) -> Unit) -> Unit)? = null
     private var beforeProviderReply: (() -> Unit)? = null
     private var duringRead: (() -> Unit)? = null
     private var afterEnqueue: (() -> Unit)? = null
@@ -64,6 +73,7 @@ class MonitorConnectionTest {
             invalidations += revoke
             onProbe?.invoke(revoke)
             prove(snapshot)?.also {
+                beforeRestriction?.invoke(restrict)
                 restrict(it.verified)
                 beforeProviderReply?.invoke()
             }
@@ -91,6 +101,95 @@ class MonitorConnectionTest {
         drain()
         now = 10_000
         afterEnqueue = ::drain
+    }
+
+    @Test fun peekAfterTenSeconds() {
+        assertNull(connection.peek())
+        connection.changed()
+        assertEquals(HostState.NOT_READY, connection.peek()?.state)
+        drain()
+        now = 10_001
+        val before = checks
+        val peek = requireNotNull(connection.peek())
+        assertEquals(Readiness.tag(current), peek.tag)
+        assertEquals(HostState.READY, peek.state)
+        assertEquals(Mask(1, 0), peek.mask)
+        assertEquals(before, checks)
+        assertEquals(0, pending.size)
+        alive = false
+        assertNotEquals(HostState.READY, connection.peek()?.state)
+        assertEquals(0, pending.size)
+        alive = true
+        assertEquals(current, connection.ready(app.packageName))
+        assertEquals(1, pending.size)
+    }
+
+    @Test fun restrictedOrRevoked() {
+        current = current.add(app.copy(packageName = "other.chat", uid = 12346))
+        dueForRefresh()
+        prove = { MonitorProof(it.copy(entries = it.entries.takeLast(1)), binder) }
+        val onlyB = Mask(2, 0)
+        var sampled = false
+        beforeProviderReply = {
+            val peek = requireNotNull(connection.peek())
+            assertEquals(onlyB, peek.mask)
+            assertEquals(Readiness.tag(current), peek.tag)
+            sampled = true
+        }
+        connection.ready(app.packageName)
+        assertTrue(sampled)
+        assertEquals(onlyB, connection.peek()?.mask)
+        invalidations.first().invoke()
+        assertEquals(HostState.READY, connection.peek()?.state)
+        invalidations.last().invoke()
+        val revoked = connection.peek()
+        assertNotEquals(HostState.READY, revoked?.state)
+    }
+
+    @Test fun lastBinderCheckCannotMaskAGenerationChangeOrRevokeOnError() {
+        connection.changed()
+        drain()
+        onAlive = { error("diagnostic failure") }
+        assertNull(connection.peek())
+        assertEquals(current, connection.ready(app.packageName))
+        assertTrue(pending.isEmpty())
+        var samples = 0
+        onAlive = { if (++samples == 2) connection.changed() }
+        assertNotEquals(HostState.READY, connection.peek()?.state)
+        assertEquals(2, samples)
+    }
+
+    @Test fun sameLinkCanLoseAllCandidatesDuringSampling() {
+        dueForRefresh()
+        var sampled = false
+        beforeRestriction = { restrict ->
+            var samples = 0
+            onAlive = { if (++samples == 2) restrict(current.copy(entries = emptyList())) }
+            assertNotEquals(HostState.READY, connection.peek()?.state)
+            onAlive = null
+            assertEquals(HostState.NOT_READY, connection.peek()?.state)
+            sampled = true
+        }
+        connection.ready(app.packageName)
+        assertTrue(sampled)
+        assertEquals(HostState.READY, connection.peek()?.state)
+    }
+
+    @Test fun peekCannotKeepTheOldSubsetAcrossHandoffOrRevocation() {
+        current = current.add(app.copy(packageName = "other.chat", uid = 12346))
+        connection.changed()
+        drain()
+        now = 10_000
+        prove = { MonitorProof(it.copy(entries = it.entries.takeLast(1)), binder) }
+        connection.ready(app.packageName)
+        duringRead = { duringRead = ::drain }
+        assertNotEquals(Mask(3, 0), connection.peek()?.mask)
+        assertEquals(Mask(2, 0), connection.peek()?.mask)
+        duringRead = { duringRead = { active.single().binderDied() } }
+        assertNotEquals(HostState.READY, connection.peek()?.state)
+        drain()
+        current = current.copy()
+        assertNull(connection.peek())
     }
 
     @Test fun healthyRefreshCompletingBeforeTheFirstRequestReturnsKeepsItReady() {

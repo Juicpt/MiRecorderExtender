@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Looper
 import im.ixz.mirecorderextender.core.Candidate
 import im.ixz.mirecorderextender.core.Snapshot
+import im.ixz.mirecorderextender.status.maskOf
 import java.lang.ref.WeakReference
 
 private const val MARKER = "${MonitorSelection.PREFIX}switch/"
@@ -20,6 +21,19 @@ internal fun SharedPreferences.state(candidate: Candidate, vendor: Boolean): Swi
     return switchState(candidate, getString(pkg, null), getString(MARKER + pkg, null), vendor)
 }
 
+/** 只在主线程从合并成功的行计算。后台按 Verified 引用区分同一配置的多次安装核验。 */
+internal class MonitorListSnapshot(
+    val verified: Verified,
+    merged: Collection<InstalledRow>,
+    system: Set<String>,
+    vendor: Set<String>,
+) {
+    val mask = maskOf(verified.snapshot, merged.mapNotNull { row ->
+        val name = row.entry.packageName
+        row.candidate.takeIf { name !in system && name !in vendor && verified.rows[name] == row }
+    })
+}
+
 internal class MonitorSettings(private val host: VoipContracts, private val system: Set<String>) {
     private var page = WeakReference<Any>(null)
     private data class Rows(val snapshot: Snapshot?, val byKey: Map<String, InstalledRow>)
@@ -27,18 +41,22 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
     private var displayed: Rows? = null
     private var vendorKeys = emptySet<String>()
     private var vendor: Set<String>? = null
+    @Volatile var listSnapshot: MonitorListSnapshot? = null
+        private set
 
     fun vendorEntry(pkg: String): Boolean? = vendor?.contains(pkg)
 
     // Provider 不初始化原生名单。首次需要区分厂商接管与单侧支持时，让宿主初始化本机配置。
     fun ensureVendor(context: Context) {
         if (vendor == null || !host.lists.initialized()) {
+            listSnapshot = null
             vendor = host.lists.vendorPackages { host.initialize.invoke(null, context.applicationContext) }
         }
     }
 
     /** 仅在主线程进入原生页面或更新云配置。冷启动时宿主可能还没有初始化任何数组。 */
     fun update(context: Context, verified: Verified?, redraw: Boolean = false) {
+        listSnapshot = null
         check(Looper.myLooper() == Looper.getMainLooper())
         vendor = host.lists.vendorPackages()
         val currentVendor = vendor ?: return
@@ -51,6 +69,11 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
             installed[pkg]?.let { key to it }
         }.toMap()
         published = Rows(verified?.snapshot, byKey)
+        if (verified != null) {
+            listSnapshot = runCatching {
+                MonitorListSnapshot(verified, byKey.values, system, currentVendor)
+            }.getOrNull()
+        }
         val fragment = page.get()
         if (redraw && fragment != null && host.resumed.invoke(fragment) == true) host.refresh.invoke(fragment)
     }
