@@ -1,5 +1,6 @@
 package im.ixz.mirecorderextender.compat
 
+import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.CloudFields
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.InstalledRow
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.MonitorGeneration
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.MonitorListPublication
@@ -198,7 +199,11 @@ class AutoPreparationTest {
 
     @Test fun firstHandshakePrepares() {
         arm()
-        assertEquals(true, runPreparation())
+        assertEquals(true, runPreparation {
+            publication.invokeAutomatic({ publication.publish(publication.invalidate(), prepared) }) {
+                publication.initialize({ Unit }) { generation.revoke() }
+            }
+        })
         assertEquals(HostState.READY, peek()?.state)
         assertEquals(Mask(1, 0), peek()?.mask)
         arm()
@@ -249,5 +254,92 @@ class AutoPreparationTest {
         })
         assertEquals(HostState.READY, peek()?.state)
         assertEquals(Mask.EMPTY, peek()?.mask)
+    }
+
+    @Test fun partialHostArraysDoNotRevokeOrRetryAndRepairedArraysCanMergeOnDemand() {
+        arm()
+        val fields = CloudFields(PartialHost::class.java)
+        PartialHost.sPakages = null
+        PartialHost.sTitleName = null
+        var nativeRefreshes = 0
+        var merges = 0
+        fun merge() {
+            merges++
+            val vendor = checkNotNull(fields.vendorPackages())
+            fields.merge(listOf(entry))
+            publication.publish(publication.invalidate(), MonitorListSnapshot(verified, listOf(row), emptySet(), vendor))
+        }
+        fun nativeRefresh() {
+            nativeRefreshes++
+            runCatching { merge() }.onFailure { generation.revoke() }
+        }
+
+        assertEquals(false, runPreparation {
+            fields.vendorPackages {
+                publication.invokeAutomatic(::merge) {
+                    publication.initialize({ PartialHost.sPakages = arrayOf("vendor.app") }, ::nativeRefresh)
+                }
+            }
+        })
+        assertEquals(0, nativeRefreshes)
+        assertEquals(1, merges)
+        assertEquals(HostState.LIST_UNKNOWN, peek()?.state)
+        assertEquals(Mask.EMPTY, peek()?.mask)
+        assertNull(runPreparation())
+        assertEquals(1, calls)
+
+        PartialHost.sTitleName = arrayOf("会议")
+        assertEquals(setOf("vendor.app"), fields.vendorPackages { error("不重复初始化") })
+        publication.recoverOnDemand(::merge)
+        assertEquals(Mask(1, 0), peek()?.mask)
+        publication.recoverOnDemand(::merge)
+        assertEquals(2, merges)
+    }
+
+    @Test fun automaticMergeCannotHideNestedNativeFailureOrRestoreRevokedCredentials() {
+        arm()
+        var merges = 0
+        assertEquals(false, runPreparation {
+            publication.invokeAutomatic({ merges++ }) {
+                publication.initialize({
+                    publication.initialize({ Unit }) { generation.revoke() }
+                }) { error("不应调度原生复查") }
+            }
+        })
+        assertEquals(1, merges)
+        assertEquals(HostState.NOT_READY, peek()?.state)
+    }
+
+    @Test fun automaticCallbackDoesNotCaptureAnotherThreadOrLaterNativeInitialization() {
+        arm()
+        var nativeRefreshes = 0
+        assertEquals(false, runPreparation {
+            publication.invokeAutomatic({ generation.revoke() }) {
+                val native = FutureTask {
+                    publication.initialize({ Unit }) { nativeRefreshes++ }
+                }
+                thread(isDaemon = true) { native.run() }
+                native.get(5, TimeUnit.SECONDS)
+                error("反射调用失败，未进入挂接回调")
+            }
+        })
+        publication.initialize({ Unit }) {
+            nativeRefreshes++
+            publication.publish(publication.invalidate(), prepared)
+        }
+        assertEquals(2, nativeRefreshes)
+        assertEquals(Mask(1, 0), peek()?.mask)
+        publication.invalidate()
+        publication.recoverOnDemand { generation.revoke() }
+        assertEquals(HostState.LIST_UNKNOWN, peek()?.state)
+    }
+
+    private object PartialHost {
+        @JvmField var sPakages: Array<String>? = null
+        @JvmField var sTitleName: Array<String>? = null
+        @JvmField var sTitleName_en = arrayOf("Meet")
+        @JvmField var KAY_VOIP_APPS = arrayOf("vendor")
+        @JvmField var sVoipPkgList = mutableListOf("vendor.app")
+        @JvmField var sAvtivityList = mutableListOf("Call")
     }
 }

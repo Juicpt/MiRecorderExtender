@@ -37,9 +37,30 @@ internal class MonitorListSnapshot(
 internal class MonitorListPublication {
     private var initializing = 0
     private var preparationAttempted = false
+    private val automaticMerge = ThreadLocal<() -> Unit>()
+    private var recoveryPending = false
     private var generation = 0L
     @Volatile var snapshot: MonitorListSnapshot? = null
         private set
+
+    /** 只替换本次反射调用同步进入的首个回调。若未进入 Hook，也不能影响下一次原生初始化。 */
+    fun invokeAutomatic(merge: () -> Unit, invoke: () -> Unit) {
+        automaticMerge.set(merge)
+        try {
+            invoke()
+        } finally {
+            automaticMerge.remove()
+        }
+    }
+
+    /** 自动准备失败后，宿主数组可能已修复但不会再触发初始化回调。 */
+    fun recoverOnDemand(merge: () -> Unit) {
+        synchronized(this) {
+            if (!recoveryPending || initializing != 0) return
+            recoveryPending = false
+        }
+        merge()
+    }
 
     /** 前置条件仅做本地读取。宿主初始化及其发布回调在释放锁后执行。 */
     fun prepareOnce(
@@ -53,7 +74,9 @@ internal class MonitorListPublication {
             if (!canPrepare) return null
             preparationAttempted = true
         }
-        return runCatching(prepare).getOrDefault(false)
+        val prepared = runCatching(prepare).getOrDefault(false)
+        if (!prepared) synchronized(this) { recoveryPending = snapshot == null }
+        return prepared
     }
 
     @Synchronized
@@ -64,10 +87,15 @@ internal class MonitorListPublication {
 
     @Synchronized
     fun publish(update: Long, next: MonitorListSnapshot) {
-        if (initializing == 0 && generation == update) snapshot = next
+        if (initializing == 0 && generation == update) {
+            snapshot = next
+            recoveryPending = false
+        }
     }
 
     fun <T> initialize(proceed: () -> T, refresh: () -> Unit): T {
+        val merge = automaticMerge.get()
+        if (merge != null) automaticMerge.remove()
         // 进入和退出均换代，拒绝初始化之前或期间开始、随后才完成的旧更新。
         synchronized(this) {
             initializing++
@@ -81,7 +109,8 @@ internal class MonitorListPublication {
                 initializing--
             }
         }
-        refresh()
+        // 自动准备只尝试合并，由 prepareVerifiedList 核实发布结果。原生刷新失败仍按原规则撤销。
+        if (merge == null) refresh() else runCatching(merge)
         return result
     }
 }
@@ -99,10 +128,19 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
     fun vendorEntry(pkg: String): Boolean? = vendor?.contains(pkg)
 
     // 仅在主线程自动准备或接收真实开始事件时调用。Provider 和首页检查不直接初始化。
-    fun ensureVendor(context: Context) {
+    fun ensureVendor(context: Context, automaticMerge: (() -> Unit)? = null) {
+        if (automaticMerge != null) {
+            // 准备失败时仍保留握手，事件准入与开关回调不能沿用上一次合并的行。
+            published = null
+            displayed = null
+        }
         if (vendor == null || !host.lists.initialized()) {
             publication.invalidate()
-            vendor = host.lists.vendorPackages { host.initialize.invoke(null, context.applicationContext) }
+            vendor = host.lists.vendorPackages {
+                val application = context.applicationContext
+                fun initialize() { host.initialize.invoke(null, application) }
+                if (automaticMerge == null) initialize() else publication.invokeAutomatic(automaticMerge, ::initialize)
+            }
         }
     }
 
