@@ -19,7 +19,8 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 - `ui/AppsScreen.kt` 由 `HealthCard` 默认折叠展示本轮结论，异常直接给出处理办法，展开后显示四项和时间。保存期间禁用重新检查。仅确认保存后短暂显示成功，延时收起不得清除新的失败。打开「AI 录音纪要」前通过 `RecorderProbe.settingsIntent` 直接核对进程所属用户、当前显式组件、启用、导出与访问权限，失败提示从录音机设置进入。用 `AppsScreenTest` 和 `RecorderEntryTest` 核对界面与入口，模拟器合成结果不证明原机跳转和就绪。
 - `hook/ModuleEntry.kt` 分发宿主回调，`HookGroup.kt` 在整组安装完成后启用。现代模块声明在 `app/src/main/resources/META-INF/xposed`。检查 APK 中的入口类、API 102 和静态作用域 `system`、`com.miui.audiomonitor`。不得给系统进程引入界面或管理端依赖。
 - `compat/audiomonitor/voip_v1` 以宿主重新生成的数组区分原生名单和上轮合并结果。只在原生设置页确认开关后保存本轮标识，保留厂商接管的开关。接收器转交服务前用 `core/SessionGate.kt` 按原始会话配对。按实际透传顺序记录开始请求，最多保留 128 条。顺序失配或队列溢出时保留已有停止配对，暂停新增扩展直至服务重建，继续观察原生接管。溢出后仍按序核对已记录的请求，直到队首失配或记录耗尽。若命令无法配对，只有本轮服务实际准入且命令返回后活动包吻合时，才按原生优先撤销旧停止权。不得改动原生参数或授权结果。
-- 进程冷启动时，由宿主初始化本机原生名单。音频组件后台仅在本轮有可用候选且能力缓存为空时复用原生只读检查。按宿主实际能力读取 AI 或普通隐私协议，分支不明确时暂停新增。管理页不得代查受限接口。
+- 主用户解锁后，音频组件在受保护的握手确认、后台安装复核返回主线程时检查当前 `Verified` 引用和有效安装行。若原生名单尚未初始化且无初始化在途，每个进程最多主动调用一次 `ensureVendor`。锁内只读内存，锁外调用宿主。调用后须仍有本轮凭据且已发布同一 `Verified` 才能记录成功。失败不主动重试，保留真实开始事件按需初始化和原生页面刷新。首页检查只读。
+- 音频组件后台仅在本轮有可用候选且能力缓存为空时复用原生只读检查。按宿主实际能力读取 AI 或普通隐私协议，分支不明确时暂停新增。管理页不得代查受限接口。
 - `hook/Readiness.kt` 定义两端共享的受保护请求和回包。仅在后台校验 Provider、模块构建、协议及配置摘要。请求必须带专用非空 `type`，禁止传入原生控制类型。音频端只响应主用户的系统调用。脱敏日志分别记录挂接组启用和返回就绪凭据，仍需单独核对框架端接受回包及真实事件。
 - `status/HostEvidence.kt` 按完整配置顺序标记最多 128 个已核实候选，必须匹配安装身份与本轮标识。后台诊断采样 `MonitorConnection.peek()` 和 `MonitorSelection.peek(settings)` 后，只读对应宿主的暂停标记。框架资格查询不完整或累计三次异常、音频服务队列失配或溢出、原生配对或历史溢出时，回报 `NOT_READY` 和空掩码。服务重建仅恢复队列暂停。不得触发重验、初始化名单或改变准入。音频端在原生初始化进入、退出及主线程更新名单前作废旧结果，初始化抛错时保持未知。仅本轮合并成功且无初始化在途时可发布排除系统和厂商条目的不可变掩码。名单未知与已知无可扩展应用分开处理。
 - `status/StatusClient.kt` 每次只保留一个前台请求，使用 128 位随机值和 3 秒单调时限。取消或替换后立即拒收旧回报。两个挂接组启用后，由 `HostObserver` 在独立后台队列注册和回报，使用固定私有组件，禁止根据通知更改目标。检查协议 1 与就绪协议 2 独立。`StatusProvider` 不导出、不授权 URI，先核对系统 UID 和实际调用包，再校验角色、完整配置和位集。不得记录载荷。用 `StatusProviderTest` 检查本地通知、拒收、超时和取消，原机双端注册与真实回传仍需单独验证。
@@ -58,6 +59,7 @@ git diff --cached --stat
 ./gradlew :app:testDebugUnitTest --tests '*SelectionStoreTest'
 ./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' --tests '*HealthCheckTest' :app:assembleDebugAndroidTest
 ./gradlew :app:testDebugUnitTest --tests '*Monitor*Test' --tests '*SessionGateTest'
+./gradlew :app:testDebugUnitTest --tests '*AutoPreparationTest'
 ./gradlew :app:testDebugUnitTest --tests '*HostEvidenceTest' --tests '*MonitorConnectionTest' --tests '*MonitorGenerationTest'
 ./gradlew :app:testDebugUnitTest --tests '*StatusRoundTest' :app:assembleDebug :app:assembleDebugAndroidTest
 ./gradlew :app:testDebugUnitTest --tests '*FrameworkAdapterTest' --tests '*EventPolicyTest' --tests '*MonitorConnectionTest' --tests '*SelectionStoreTest'
@@ -111,6 +113,7 @@ CI 签名与验签步骤均需从同一受信任提交检出两个脚本和固�
 
 - 在隔离模拟器核对未连接时的浏览、搜索与系统返回，使用合成数据检查添加和移除提示、提交失败、深浅色及大字体。还原测试前的字体和主题设置。
 - 只操作用户授权的目标设备。安装、重启或改变设备状态前确认授权范围和影响。录音测试使用经同意的专用会话，不读取已有私人录音，不联系真实联系人。
+- 原机验收自动准备时，首次解锁后先不打开模块或原生页面，核对双端握手与音频端自动准备日志。再打开模块记录首次检查结果，最后才进入「AI 录音纪要」复核条目及原有开关。手动进入后才就绪不能算自动准备通过。软重启、完整关机开机与真实首通分别记录。
 - 分别核对列表、原生开关与提示、事件启停、双方声音、保存回放、转写和纪要。缺少证据时写明待实测、失败或已知限制。不得用静态分析、构建成功或模拟测试替代实机结论。
 - 设备地址、序列号、私人应用清单、录音及转写、签名私钥、厂商 APK、框架二进制和反编译源码均不得提交。诊断日志要脱敏并限频。
 - 用户测试版与正式版共用包名及长期签名证书，验证递增版本码和覆盖升级。直接推送到 `master` 或合并 PR 更新 `master` 均触发测试预发布，每次推送只发布最终提交。其他分支、PR 检查和手动构建不接触发布密钥，禁止把临时签名的 APK 当作用户安装包。

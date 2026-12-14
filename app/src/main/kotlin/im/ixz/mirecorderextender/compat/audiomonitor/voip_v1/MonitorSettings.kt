@@ -98,7 +98,7 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
 
     fun vendorEntry(pkg: String): Boolean? = vendor?.contains(pkg)
 
-    // Provider 不初始化原生名单。首次需要区分厂商接管与单侧支持时，让宿主初始化本机配置。
+    // 仅在主线程自动准备或接收真实开始事件时调用。Provider 和首页检查不直接初始化。
     fun ensureVendor(context: Context) {
         if (vendor == null || !host.lists.initialized()) {
             publication.invalidate()
@@ -106,7 +106,7 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
         }
     }
 
-    /** 仅在主线程进入原生页面或更新云配置。冷启动时宿主可能还没有初始化任何数组。 */
+    /** 主线程在安装复核、原生页面或云配置更新后合并。冷启动时宿主可能还没有初始化任何数组。 */
     fun update(context: Context, verified: Verified?, redraw: Boolean = false) {
         val update = publication.invalidate()
         check(Looper.myLooper() == Looper.getMainLooper())

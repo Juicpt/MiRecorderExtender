@@ -43,7 +43,23 @@ internal data class Verified(val snapshot: Snapshot, val rows: Map<String, Insta
         }
 }
 
-/** 只读后台采样。名单未知时由用户打开设置触发原生初始化，诊断不代为触发。 */
+/** 在主线程复核后台结果。相同配置重新核验安装后，也只能认本次合并发布的名单。 */
+internal fun prepareVerifiedList(
+    rows: Verified,
+    current: () -> Verified?,
+    generation: MonitorGeneration,
+    publication: MonitorListPublication,
+    initialized: () -> Boolean,
+    initialize: () -> Unit,
+): Boolean? {
+    fun eligible() = rows.rows.isNotEmpty() && current() === rows && generation.ready(rows.snapshot)
+    return publication.prepareOnce(::eligible, initialized) {
+        initialize()
+        eligible() && publication.snapshot?.verified === rows
+    }
+}
+
+/** 只读后台采样。名单未知时不触发初始化。 */
 internal fun peekAudio(
     current: () -> Snapshot,
     verified: () -> Verified?,

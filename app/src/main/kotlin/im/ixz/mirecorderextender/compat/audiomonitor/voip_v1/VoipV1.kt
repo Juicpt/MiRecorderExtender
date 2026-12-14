@@ -37,9 +37,20 @@ internal class VoipV1(
         HostObserver(HostRole.AUDIO) { selection.peek(settings)?.let(commandObserver::status) }
     }
     private val selection: MonitorSelection = MonitorSelection(
-        module::getRemotePreferences, host, readiness.generation, log::warn, { status.attach(it) },
-    ) { ctx, next ->
-        settings.update(ctx, next, redraw = true)
+        module::getRemotePreferences, host, readiness.generation, log::warn, { status.attach(it) }, ::publishSelection,
+    )
+
+    private fun publishSelection(context: Context, next: Verified) {
+        settings.update(context, next, redraw = true)
+        // 原生初始化回调照常合并和复查安装。调用宿主前已占用本进程唯一一次主动准备机会。
+        val prepared = prepareVerifiedList(
+            next, selection::verified, readiness.generation, settings.publication, host.lists::initialized,
+        ) { settings.ensureVendor(context) }
+        when (prepared) {
+            true -> log.info("音频组件已自动准备应用名单")
+            false -> log.warn("音频组件自动准备未确认")
+            null -> Unit
+        }
     }
 
     fun install() {
