@@ -11,25 +11,33 @@ data class VoipEvent(
 
 enum class Decision { NATIVE, ACCEPT, IGNORE }
 
-// 下游只有一个录音服务。系统原生事件始终放行，扩展只在空闲时占用一个会话。
+// 下游只有一个录音服务。原生会话优先，扩展只在空闲时占用一个会话。
 class SessionGate {
     private var extension: VoipEvent? = null
     private val nativeSessions = mutableSetOf<VoipEvent>()
+    private val endedNative = mutableSetOf<VoipEvent>()
     private val retired = linkedSetOf<VoipEvent>()
     private var uncertain = false
     private var generation = 0L
 
     @Synchronized
     fun decide(event: VoipEvent, eligible: Boolean): Decision {
-        val key = if (event.starting) event else event.copy(starting = true)
-        if (!event.starting && nativeSessions.remove(key.copy(native = true))) {
+        val key = if (event.starting && !event.native) event else event.copy(starting = true, native = false)
+        if (!event.starting && nativeSessions.remove(key)) {
             generation++
             return Decision.NATIVE
+        }
+        // 服务收到状态 1 就停止，且拿不到会话号。仅在有扩展时隔离已核实结束的原生配对，
+        // 不消费记录，以防重复停止。相同键的新原生开始优先，扩展不能复用有歧义的键。
+        if (key in endedNative) {
+            if (!event.starting) return if (extension != null) Decision.IGNORE else Decision.NATIVE
+            if (!event.native) return Decision.IGNORE
+            endedNative.remove(key)
         }
         if (event.native) {
             if (event.starting) {
                 generation++ // 同号原生开始也会使正在途中的核验失效。
-                retired -= key.copy(native = false)
+                retired -= key
                 if (nativeSessions.size < LIMIT) nativeSessions += key else uncertain = true
             }
             return Decision.NATIVE
@@ -95,6 +103,9 @@ class SessionGate {
     @Synchronized
     internal fun ended(conflict: Conflict) {
         if (generation != conflict.generation) return
+        // 不与可淘汰的扩展去重记录混用。无法完整保留时停止新增，不猜测旧停止何时失效。
+        if (endedNative.size + nativeSessions.size > LIMIT) uncertain = true
+        else endedNative.addAll(nativeSessions)
         nativeSessions.clear()
         displaceExtension()
     }

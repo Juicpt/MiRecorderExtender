@@ -7,6 +7,63 @@ class SessionGateTest {
     private val gate = SessionGate()
     private val start = VoipEvent(0, "example.chat", 11, 7, starting = true)
     private val stop = start.copy(starting = false)
+    private val native = start.copy(native = true, packageName = "native.chat")
+    private val nativeStop = native.copy(starting = false)
+
+    private fun confirmEnded() = gate.ended(checkNotNull(gate.conflict(start)))
+
+    @Test fun onlyTheConfirmedNativeStopIsIsolatedWhileAnExtensionOwnsTheService() {
+        assertEquals(Decision.NATIVE, gate.decide(native, false))
+        confirmEnded()
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop, false))
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop.copy(sessionId = 12), false))
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop.copy(packageName = "other.chat"), false))
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop.copy(source = 6), false))
+        assertEquals(Decision.IGNORE, gate.decide(nativeStop, false))
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop, false))
+    }
+
+    @Test fun nativeReuseOfTheSameKeyTakesPriorityEvenAfterRecovery() {
+        gate.decide(native, false)
+        confirmEnded()
+        assertEquals(Decision.IGNORE, gate.decide(native.copy(native = false), true))
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        assertEquals(Decision.NATIVE, gate.decide(native, false))
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop, false))
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun nativeTakeoverRestoresNativeStopHandling() {
+        gate.decide(native, false)
+        confirmEnded()
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        gate.serviceResult(gate.dispatch(native = true), true, "native.chat", "native.chat")
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop, false))
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+    }
+
+    @Test fun retiredExtensionTrafficCannotEvictConfirmedNativeStops() {
+        gate.decide(native, false)
+        confirmEnded()
+        repeat(150) { gate.decide(start.copy(sessionId = 100 + it), false) }
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        assertEquals(Decision.IGNORE, gate.decide(nativeStop, false))
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun excessMissingNativeStopsSuspendAdmissionWithoutDiscardingOlderPairs() {
+        repeat(128) { gate.decide(native.copy(sessionId = 11 + it), false) }
+        confirmEnded()
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+        val extra = native.copy(sessionId = 200)
+        assertEquals(Decision.NATIVE, gate.decide(extra, false))
+        confirmEnded()
+        assertEquals(Decision.IGNORE, gate.decide(start.copy(sessionId = 201), true))
+        assertEquals(Decision.NATIVE, gate.decide(extra.copy(starting = false), false))
+    }
 
     @Test fun lateStopCannotEndNewSession() {
         assertEquals(Decision.ACCEPT, gate.decide(start, true))

@@ -22,6 +22,33 @@ class MonitorServiceTest {
         checks += ids to done
     }
 
+    @Test fun lateNativeStopsNeverReachTheServiceDuringTheNextExtension() {
+        val native = start.copy(native = true, packageName = "native.chat")
+        forward(native)
+        active = native.packageName
+        observation.command(service, native.packageName, 7, 3) {
+            observation.allowed(service, native.packageName, 7, 3, true)
+        }
+        active = ""
+        assertEquals(Decision.IGNORE, tryStart(42))
+        assertEquals(setOf(41), checks.single().first)
+        checks.removeFirst().second(true)
+        forward(start.copy(sessionId = 43))
+        active = start.packageName
+        command(true)
+
+        val forwarded = mutableListOf<String>()
+        fun receiveStop(event: VoipEvent) {
+            val decision = gate.decide(event, false)
+            if (decision != Decision.IGNORE) observation.forward(event, decision) {
+                forwarded += event.packageName
+            }
+        }
+        repeat(2) { receiveStop(native.copy(starting = false)) }
+        receiveStop(stop.copy(sessionId = 43))
+        assertEquals(listOf("example.chat"), forwarded)
+    }
+
     @Test fun missingNativeStopCanBeReleasedOnlyWhenHostAndSourceAreIdle() {
         val native = start.copy(native = true)
         forward(native)
