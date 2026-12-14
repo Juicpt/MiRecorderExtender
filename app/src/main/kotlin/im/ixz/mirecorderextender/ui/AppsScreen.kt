@@ -287,7 +287,7 @@ private fun Browser(state: AppsState, onAction: (AppsAction) -> Unit) {
             }
         }
         items(rows, key = { it.packageName }) { row ->
-            val enabled = state.writable && !state.full && row.identity != null
+            val enabled = state.writable && !state.refreshing && !state.full && row.identity != null
             AppItem(
                 row,
                 if (row.identity == null) R.string.identity_unknown else null,

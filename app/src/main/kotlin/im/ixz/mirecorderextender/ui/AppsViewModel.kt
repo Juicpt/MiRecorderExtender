@@ -11,6 +11,7 @@ import im.ixz.mirecorderextender.status.Failure
 import im.ixz.mirecorderextender.status.Reply
 import im.ixz.mirecorderextender.status.RoundResult
 import im.ixz.mirecorderextender.status.TIMEOUT_MS
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,7 +56,7 @@ data class AppsState(
     val full get() = connection.snapshot.entries.size >= 128
 
     fun available(): List<AppRow> {
-        if (refreshing || catalog?.visible != true || !catalog.primaryUser) return emptyList()
+        if (catalog?.visible != true || !catalog.primaryUser) return emptyList()
         val selected = connection.snapshot.entries.mapTo(mutableSetOf()) { it.identity.packageName }
         return AppCatalog.filter(catalog.rows, query).filterNot { it.packageName in selected }
     }
@@ -148,16 +149,23 @@ class AppsViewModel internal constructor(
         }
     }
 
-    // Binder 或包管理器调用可能不响应取消。独立执行，超时后只放弃等待，不让旧任务发布结果。
-    private suspend fun readLocal(deadline: Long): Pair<ConnectionState?, Catalog> {
+    private suspend fun CoroutineScope.readLocal(deadline: Long): Pair<ConnectionState?, Catalog> {
         val service = viewModelScope.async(Dispatchers.IO) { runCatching { refreshConnection() }.getOrNull() }
-        val directory = viewModelScope.async(Dispatchers.IO) { runCatching { read() }.getOrNull() }
-        try {
-            val catalog = directory.before(deadline) ?: Catalog(emptyList(), visible = false)
+        val unknown = Catalog(emptyList(), visible = false)
+        // 目录任务属于本轮前台刷新。诊断超时后仍可更新列表，重查或暂停会取消发布。
+        val directory = async {
+            val catalog = withContext(Dispatchers.IO) { runCatching { read() }.getOrDefault(unknown) }
             mutable.value = state.value.copy(catalog = catalog, refreshing = false)
-            return service.before(deadline) to catalog
+            catalog
+        }
+        try {
+            val catalog = directory.before(deadline)
+            if (catalog == null && state.value.catalog == null) {
+                // 首次读取超时时仍可按确认配置移除条目，旧目录只用于浏览。
+                mutable.value = state.value.copy(catalog = unknown)
+            }
+            return service.before(deadline) to (catalog ?: unknown)
         } finally {
-            directory.cancel()
             service.cancel()
         }
     }
@@ -189,10 +197,10 @@ class AppsViewModel internal constructor(
         when (action) {
             AppsAction.Browse -> {
                 mutable.value = old.copy(browsing = true)
-                if (directoryDirty || !old.refreshing && old.catalog?.visible != true) recheck()
+                if (!old.refreshing && (directoryDirty || old.catalog?.visible != true)) recheck()
             }
             is AppsAction.Search -> mutable.value = old.copy(query = action.query)
-            is AppsAction.Add -> if (old.writable && !old.full && action.row.identity != null &&
+            is AppsAction.Add -> if (old.writable && !old.refreshing && !old.full && action.row.identity != null &&
                 action.row in old.available()
             ) {
                 mutable.value = old.copy(edit = Edit(action.row))
@@ -215,7 +223,7 @@ class AppsViewModel internal constructor(
                     val identity = checkNotNull(edit.row.identity)
                     check(withContext(Dispatchers.IO) { verify(identity) })
                     // 核对签名期间目录可能失去可见性、应用可能重装或被原生接管。
-                    check(edit.row in state.value.available())
+                    check(!state.value.refreshing && edit.row in state.value.available())
                     snapshot.add(identity)
                 }
             }.getOrNull()

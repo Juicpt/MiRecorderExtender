@@ -17,6 +17,7 @@ import im.ixz.mirecorderextender.status.Reply
 import im.ixz.mirecorderextender.status.RoundResult
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -35,6 +36,8 @@ import org.junit.Test
 class CheckRefreshTest {
     private val app = AppIdentity("org.example.chat", 10111, 100, "a".repeat(64))
     private val row = AppRow("会议", app.packageName, app)
+    private val extra = app.copy(packageName = "org.example.extra")
+    private val another = AppRow("另一应用", extra.packageName, extra)
     private val snapshot = Snapshot.EMPTY.add(app)
     private val connection = MutableStateFlow(ConnectionState(
         connected = true, apiVersion = 102, system = true, remote = true, writable = true,
@@ -81,7 +84,7 @@ class CheckRefreshTest {
     @Test fun missingScope() {
         connection.value = connection.value.copy(audioScope = false)
         exercise {
-            val health = state.first { !it.refreshing }.health
+            val health = state.first { it.health.checkedAtMillis != null }.health
             assertEquals(Remedy.AUDIO_SCOPE, health.remedy)
             assertEquals(0, requests)
         }
@@ -102,6 +105,7 @@ class CheckRefreshTest {
             release.countDown()
             delay(150)
             assertEquals(Summary.INVALID_APPS, state.value.health.summary)
+            assertEquals(emptyList<AppRow>(), state.value.catalog?.rows)
             assertEquals(0, requests)
         }
     }
@@ -222,10 +226,58 @@ class CheckRefreshTest {
         }
     }
 
+    @Test fun lateCatalogCanBeBrowsedWithoutRestartingDiagnosis() {
+        val reads = AtomicInteger()
+        val release = CountDownLatch(1)
+        exercise(read = {
+            reads.incrementAndGet()
+            release.await(6, TimeUnit.SECONDS)
+            catalog.copy(rows = listOf(row, another))
+        }) {
+            val timeout = withTimeout(4500) { state.first { it.health.checkedAtMillis != null } }.health
+            assertEquals(Summary.UNCONFIRMED, timeout.summary)
+            onAction(AppsAction.Browse)
+            release.countDown()
+            val available = withTimeout(1500) { state.first { another in it.available() } }
+            assertEquals(1, reads.get())
+            assertEquals(timeout, available.health)
+            assertEquals(0, requests)
+            onAction(AppsAction.Add(another))
+            assertEquals(another, state.value.edit?.row)
+        }
+    }
+
+    @Test fun slowRecheckKeepsOldRowsForSearchButRejectsStaleAdd() {
+        val reads = AtomicInteger()
+        val release = CountDownLatch(1)
+        exercise(read = {
+            if (reads.incrementAndGet() == 1) catalog.copy(rows = listOf(row, another))
+            else {
+                release.await(6, TimeUnit.SECONDS)
+                catalog
+            }
+        }) {
+            state.first { it.health.summary == Summary.READY }
+            recheck()
+            val timeout = withTimeout(4500) { state.first { it.health.checkedAtMillis != null } }
+            assertEquals(Summary.UNCONFIRMED, timeout.health.summary)
+            onAction(AppsAction.Browse)
+            onAction(AppsAction.Search(extra.packageName))
+            assertEquals(listOf(another), state.value.available())
+            onAction(AppsAction.Add(another))
+            assertEquals(null, state.value.edit)
+            release.countDown()
+            val fresh = withTimeout(1500) { state.first { !it.refreshing } }
+            assertTrue(fresh.available().isEmpty())
+            assertEquals(timeout.health, fresh.health)
+            assertEquals(1, requests)
+        }
+    }
+
     @Test fun blockedCatalogDoesNotLockRemoval() {
         val release = CountDownLatch(1)
         exercise(read = { release.await(6, TimeUnit.SECONDS); catalog }) {
-            val after = withTimeout(4500) { state.first { !it.refreshing } }
+            val after = withTimeout(4500) { state.first { it.health.checkedAtMillis != null } }
             assertFalse(checkNotNull(after.catalog).visible)
             assertTrue(after.writable)
             release.countDown()
