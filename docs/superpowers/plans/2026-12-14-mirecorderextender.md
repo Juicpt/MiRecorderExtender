@@ -121,7 +121,7 @@ compose.onNodeWithText("移除已保存，生效待确认").assertIsDisplayed()
 
 **接口**　消费任务 1 的选择函数和任务 2 的只读快照。提供 `mergeNative(base: NativeList, additions: List<NativeEntry>): NativeList`、`SessionGate.decide(event: VoipEvent, eligible: Boolean): Decision`。事件包含用户、包、会话、音源和开始或结束状态，结果区分原生放行、接受扩展、忽略扩展。`ModuleEntry : XposedModule` 用 `onPackageReady` 调用 `MonitorAdapter.install(loader: ClassLoader, group: HookGroup)`。
 
-- [ ] 1. 写 `mergeTwiceIsStable`、`mismatchedArraysLeaveHostIntact`、`vendorTakeoverPreservesToggle`、`lateStopCannotEndNewSession`、`readdStartsOff` 和 `installFailureLeavesGroupOff`。
+- [x] 1. 写 `mergeTwiceIsStable`、`mismatchedArraysLeaveHostIntact`、`vendorTakeoverPreservesToggle`、`lateStopCannotEndNewSession`、`readdStartsOff` 和 `installFailureLeavesGroupOff`。
 
 ```kotlin
 assertEquals(once, mergeNative(once, additions))
@@ -131,11 +131,11 @@ assertEquals(Decision.IGNORE, gate.decide(lateStop, false))
 assertEquals(Decision.ACCEPT, gate.decide(pairedStopAfterRemoval, false))
 ```
 
-- [ ] 2. 运行 `./gradlew :app:testDebugUnitTest --tests '*MonitorAdapterTest' --tests '*SessionGateTest'`，验证合并及配对行为尚未实现。
-- [ ] 3. 配置入口 `im.ixz.mirecorderextender.hook.ModuleEntry`、最低与目标 API 102、静态作用域。按设计核验 `CloudControlUtil.initCloudData`、`refreshAppList`、`onPreferenceChange` 和 `VoipRecordIntentReceiver.onReceive`。使用原生结果构造完整的新数组和集合，验证后替换，失败回滚。在重复刷新时剔除上一轮自己的条目，不移除刚由厂商接管的同包项。
-- [ ] 4. 校验安装身份、禁用列表、协议、原生明确开启和本次添加标识。用原机可解析的两个会议页面匹配 Lark，无页面的应用保持原生判断。接收边界按原始会话配对，保留已接受会话的停止。原生事件不改。日志只记阶段和原因，限频。用 `nativeEntryWinsWithoutOldConsent` 和 `blockedOrDisabledNeverStarts` 断言原生条目不重复、旧开关不自动授权、禁用时无扩展会话。
-- [ ] 5. 重跑步骤 2 和 `./gradlew :app:assembleDebug`，校验 APK 中的三份元数据及两条作用域，模拟单侧失效及云配置变化。此阶段不对外宣称录音可用。
-- [ ] 6. 提交 `feat: 扩展原生音频组件列表并隔离会话`。
+- [x] 2. 运行 `./gradlew :app:testDebugUnitTest --tests '*MonitorAdapterTest' --tests '*SessionGateTest'`，验证合并及配对行为尚未实现。
+- [x] 3. 配置入口 `im.ixz.mirecorderextender.hook.ModuleEntry`、最低与目标 API 102、静态作用域。按设计核验 `CloudControlUtil.initCloudData`、`refreshAppList`、`onPreferenceChange` 和 `VoipRecordIntentReceiver.onReceive`。使用原生结果构造完整的新数组和集合，验证后替换，失败回滚。在重复刷新时剔除上一轮自己的条目，不移除刚由厂商接管的同包项。
+- [x] 4. 校验安装身份、禁用列表、协议、原生明确开启和本次添加标识。用原机可解析的两个会议页面匹配 Lark，无页面的应用保持原生判断。接收边界按原始会话配对，保留已接受会话的停止。原生事件不改。日志只记阶段和原因，限频。用 `nativeEntryWinsWithoutOldConsent` 和 `blockedOrDisabledNeverStarts` 断言原生条目不重复、旧开关不自动授权、禁用时无扩展会话。
+- [x] 5. 重跑步骤 2 和 `./gradlew :app:assembleDebug`，校验 APK 中的三份元数据及两条作用域，模拟单侧失效及云配置变化。此阶段不对外宣称录音可用。
+- [x] 6. 提交 `feat: 扩展原生音频组件列表并隔离会话`。
 
 ### 任务 5　系统框架的 VoIP 事件适配
 
@@ -145,7 +145,7 @@ assertEquals(Decision.ACCEPT, gate.decide(pairedStopAfterRemoval, false))
 
 **接口**　消费只读配置、`HookGroup` 和会话配对规则。`ModuleEntry.onSystemServerStarting` 调用 `FrameworkAdapter.install(loader: ClassLoader, group: HookGroup)`。`EventPolicy.allowExtension(context: EventContext, snapshot: Snapshot): Boolean` 只判断是否补充资格。上下文包含事件、客户端 UID、系统原判、是否企业接管及调用位置。
 
-- [ ] 1. 写 `onlyQualifiedSourceSeven`、`unknownEnterpriseBranchKeepsResult`、`nestedCallsRestoreContext`、`nativeFailureProceedsOnce`、`unselectedNativeAppUnchanged`、`removedSessionStillEnds`。覆盖同签名语义变化以及不支持的系统构建。
+- [x] 1. 写 `onlyQualifiedSourceSeven`、`unknownEnterpriseBranchKeepsResult`、`nestedCallsRestoreContext`、`nativeFailureProceedsOnce`、`unselectedNativeAppUnchanged`、`removedSessionStillEnds`。覆盖同签名语义变化以及不支持的系统构建。
 
 ```kotlin
 assertTrue(policy.allowExtension(selectedVoice, snapshot))
@@ -156,11 +156,13 @@ assertEquals(1, originalCallsAfterThrow)
 assertNull(contextAfterThrow)
 ```
 
-- [ ] 2. 执行 `./gradlew :app:testDebugUnitTest --tests '*FrameworkAdapterTest' --tests '*EventPolicyTest'`，确认策略未实现。
-- [ ] 3. 仅对实证系统实现绑定 `AudioServiceInjector.broadcastRecorderState(int, AudioRecordingConfiguration)` 和 `supportVoipMode(String)`。在同步调用内保存并最终恢复上下文。使用实际客户端 UID 与包名匹配候选，排除企业、K 歌及其他调用。保留原生的两次资格查询、0/2 与 1/3 状态映射及广播权限。异常时不得重复调用原方法。
-- [ ] 4. 只在内存中查快照，限制活动配对记录数量，单独处理移除后的结束。无可靠身份、冲突或关键方法失效时禁止新扩展。无实机证据不得反优化。
-- [ ] 5. 补 `mixedAdaptersAndLateRemoval`，分别让音频组件和框架先收到删除、模拟两侧均迟到和两端状态语义不一致。断言先更新的一端拒绝新扩展、界面保持待确认、已有配对仍可结束。重跑步骤 2 与 `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`，核对无关调用、作用域和日志。
-- [ ] 6. 提交 `feat: 限定系统 VoIP 事件的应用扩展范围`。
+- [x] 2. 执行 `./gradlew :app:testDebugUnitTest --tests '*FrameworkAdapterTest' --tests '*EventPolicyTest'`，确认策略未实现。
+- [x] 3. 仅对实证系统实现绑定 `AudioServiceInjector.broadcastRecorderState(int, AudioRecordingConfiguration)` 和 `supportVoipMode(String)`。在同步调用内保存并最终恢复上下文。使用实际客户端 UID 与包名匹配候选，排除企业、K 歌及其他调用。保留原生的两次资格查询、0/2 与 1/3 状态映射及广播权限。异常时不得重复调用原方法。
+- [x] 4. 只在内存中查快照，限制活动配对记录数量，单独处理移除后的结束。无可靠身份、冲突或关键方法失效时禁止新扩展。无实机证据不得反优化。
+- [x] 5. 补 `mixedAdaptersAndLateRemoval`，分别让音频组件和框架先收到删除、模拟两侧均迟到和两端状态语义不一致。断言先更新的一端拒绝新扩展、界面保持待确认、已有配对仍可结束。重跑步骤 2 与 `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`，核对无关调用、作用域和日志。
+- [x] 6. 提交 `feat: 限定系统 VoIP 事件的应用扩展范围`。
+
+阶段 4、5 的独立复核截至 `7faaa7c`。音频组件在原始接收处配对，按原生实际准入和服务接管结果决定是否保留停止权。系统框架只对本机实证的通话音源路径补齐资格。原机 `services.jar` 的 `RecordingActivityMonitor.updateSnapshot` 在同一把锁内转交，包名取 UID 对应包列表的第一项，已加入共享 UID 变化失效和重入测试。音频配置为空的原生事件可能没有厂商广播，模块不补发。JVM 124 项和隔离模拟器 12 项通过，Debug Lint 0 错误、15 警告。尚不能确认系统实际内联、双端就绪、通话或保存。
 
 ### 任务 6　安装包、设备验证与开源交付
 
