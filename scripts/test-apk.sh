@@ -22,7 +22,7 @@ reject() {
     echo "已拒绝 $expected"
 }
 
-# 只替换等长字符串，保留二进制清单及真实的多 DEX 结构。
+# 等长替换字符串或属性值，保留二进制清单及真实的多 DEX 结构。
 python3 - "$debug" "$work" <<'PY'
 import pathlib, struct, sys, warnings, zipfile
 work = pathlib.Path(sys.argv[2])
@@ -35,6 +35,49 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
                     continue
                 out.writestr(entry, changes[entry] if entry in changes else apk.read(entry))
     manifest = apk.read("AndroidManifest.xml")
+    # 按二进制清单的资源映射定位属性，不依赖字符串池下标或 provider 排列顺序。
+    nodes = []
+    pos = 8
+    while pos < len(manifest):
+        kind, header, size = struct.unpack_from("<HHI", manifest, pos)
+        assert size >= header > 0
+        if kind == 0x180:  # RES_XML_RESOURCE_MAP_TYPE
+            ids = struct.unpack_from(f"<{(size-header)//4}I", manifest, pos + header)
+        elif kind == 0x102:  # RES_XML_START_ELEMENT_TYPE
+            start, stride, count = struct.unpack_from("<HHH", manifest, pos + header + 8)
+            attrs = {}
+            for i in range(count):
+                attr = pos + header + start + i * stride
+                index, = struct.unpack_from("<I", manifest, attr + 4)
+                if index < len(ids):
+                    attrs[ids[index]] = attr
+            nodes.append(attrs)
+        pos += size
+    label, description = 0x01010001, 0x01010020
+    exported, authority, grant = 0x01010010, 0x01010018, 0x0101001b
+    application, = [node for node in nodes if label in node]
+    assert description in application, "缺少模块简介"
+    bad = bytearray(manifest)
+    src, dst = application[label], application[description]
+    bad[dst+16:dst+20] = manifest[src+16:src+20]
+    assert bad != manifest
+    fixture("description", {"AndroidManifest.xml": bad})
+    resources = apk.read("resources.arsc")
+    text = "为小米录音机的 AI 录音纪要添加更多可选应用。".encode()
+    assert resources.count(text) == 1
+    fixture("text", {"resources.arsc": resources.replace(text, text.replace(b"AI", b"XX"))})
+    status, = [node for node in nodes if grant in node]
+    # 与另一个 provider 对调 authority，确保全局搜索仍能找到两个原值。
+    a = status[authority]
+    b = next(node[authority] for node in nodes if authority in node and node != status)
+    bad = bytearray(manifest)
+    bad[a+8:a+20], bad[b+8:b+20] = manifest[b+8:b+20], manifest[a+8:a+20]
+    fixture("authority", {"AndroidManifest.xml": bad})
+    for name, key in [("exported", exported), ("grant", grant)]:
+        bad = bytearray(manifest)
+        assert struct.unpack_from("<HBBI", manifest, status[key]+12) == (8, 0, 0x12, 0)
+        struct.pack_into("<I", bad, status[key]+16, 0xffffffff)
+        fixture(name, {"AndroidManifest.xml": bad})
     for name, old, new in [
         ("id", "im.ixz.mirecorderextender", "im.ixz.mirecorderextendeX"),
         ("permission", "QUERY_ALL_PACKAGES", "QUERY_ALL_PACKAGEZ"),
@@ -51,11 +94,18 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     prop = "META-INF/xposed/module.prop"
     fixture("api", {prop: apk.read(prop).replace(b"102", b"101")})
     fixture("dex", {e: None for e in apk.namelist() if e.endswith(".dex") and b"/hook/ModuleEntry;" in apk.read(e)})
+    fixture("status-dex", {e: None for e in apk.namelist() if e.endswith(".dex") and b"/status/StatusProvider;" in apk.read(e)})
     with zipfile.ZipFile(work / "duplicate", "w") as out:
         warnings.filterwarnings("ignore", message="Duplicate name:")
         for _ in range(2):
             out.writestr(scope, apk.read(scope))
 PY
+reject '模块简介' bash scripts/check-apk.sh "$work/description"
+reject '模块简介' bash scripts/check-apk.sh "$work/text"
+reject '状态组件' bash scripts/check-apk.sh "$work/authority"
+reject '状态组件' bash scripts/check-apk.sh "$work/exported"
+reject '状态组件' bash scripts/check-apk.sh "$work/grant"
+reject '状态组件' bash scripts/check-apk.sh "$work/status-dex"
 reject scope.list bash scripts/check-apk.sh "$work/missing"
 reject applicationId bash scripts/check-apk.sh "$work/id"
 reject permission bash scripts/check-apk.sh "$work/permission"

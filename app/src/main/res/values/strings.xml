@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MiRecorderExtender</string>
+    <string name="module_description">为小米录音机的 AI 录音纪要添加更多可选应用。</string>
     <string name="details">检查详情</string>
     <string name="expanded">已展开</string>
     <string name="collapsed">已收起</string>

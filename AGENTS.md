@@ -79,7 +79,9 @@ unzip -p app/build/outputs/apk/debug/app-debug.apk 'META-INF/xposed/*'
 
 本地 Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。单元测试报告为 `app/build/reports/tests/testDebugUnitTest/index.html`，Lint 报告为 `app/build/reports/lint-results-debug.html`。
 
-Release 共用 `app/build/outputs/apk/release/app-release-unsigned.apk`，切换渠道后会覆盖。基础版本从 `gradle.properties` 的 `VERSION_NAME` 读取，以当前提交第一父链计数计算版本码，详见 [README](README.md#从源码构建)。保留 R8 与资源压缩，调整 `app/proguard-rules.pro` 后复核现代模块公开无参入口、三个回调、Provider、序列化与 `ClientGetters` 的 DEX 签名。两渠道都要用已签名 Release 核对最终包。隔离测试仅在临时目录创建一次性证书，不需要传入发布密钥。
+Release 共用 `app/build/outputs/apk/release/app-release-unsigned.apk`，切换渠道后会覆盖。基础版本从 `gradle.properties` 的 `VERSION_NAME` 读取，以当前提交第一父链计数计算版本码，详见[构建说明](docs/building.md#版本与渠道)。保留 R8 与资源压缩，调整 `app/proguard-rules.pro` 后复核现代模块公开无参入口、三个回调、Provider、序列化与 `ClientGetters` 的 DEX 签名。两渠道都要用已签名 Release 核对最终包。隔离测试仅在临时目录创建一次性证书，不需要传入发布密钥。
+
+`scripts/check-apk.sh` 从二进制清单的 application 读取 `android:description`，按资源 ID 检查 `string/module_description` 与简介正文。按独立节点核对 `StatusProvider` 的类名、authority、未导出、禁止 URI 授权及实际 DEX 类，避免混用 AndroidX 或 libxposed 的属性。用 `scripts/test-apk.sh` 变造包回归。原机另验 LSPosed 模块列表简介、首页两端回报、重新检查、原生跳转和已有开关保持。
 
 维护者使用同一套签名和校验脚本。先独立确认发布目标、历史版本与升级条件，设置 `EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`、`REQUIRE_RELEASE=1` 和仓库外未占用的输出路径 `OUTPUT_APK`。两个脚本都从同目录的 [release-cert.sha256](scripts/release-cert.sha256) 读取固定指纹。受保护环境的 `RELEASE_CERT_SHA256` 在签名时必填，验签时可选，若提供则必须与固定值一致。仅在签名步骤从受控环境注入 `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`，禁止写入项目、终端历史或日志。签名前检查对齐、包内容和证书，签名后重验并输出摘要。单独使用 `--unsigned` 的预检没有签名保证。
 
@@ -112,4 +114,4 @@ CI 签名与验签步骤均需从同一受信任提交检出两个脚本和固�
 - 分别核对列表、原生开关与提示、事件启停、双方声音、保存回放、转写和纪要。缺少证据时写明待实测、失败或已知限制。不得用静态分析、构建成功或模拟测试替代实机结论。
 - 设备地址、序列号、私人应用清单、录音及转写、签名私钥、厂商 APK、框架二进制和反编译源码均不得提交。诊断日志要脱敏并限频。
 - 用户测试版与正式版共用包名及长期签名证书，验证递增版本码和覆盖升级。直接推送到 `master` 或合并 PR 更新 `master` 均触发测试预发布，每次推送只发布最终提交。其他分支、PR 检查和手动构建不接触发布密钥，禁止把临时签名的 APK 当作用户安装包。
-- 目录、构建命令、适配方式或验收步骤变化时，在同一批改动中更新本文件。README 负责用户操作，兼容性记录负责版本与实测结果，设计文档保留决策及证据。不要在多处重复维护版本清单。
+- 目录、构建命令、适配方式或验收步骤变化时，在同一批改动中更新本文件。[README](README.md) 保留快速上手和导航。[使用说明](docs/usage.md) 负责安装校验、状态含义、隐私、停用与排错，[构建说明](docs/building.md) 负责本地环境和构建，[兼容性记录](docs/compatibility.md) 负责版本与实测结果，[维护者说明](docs/releasing.md) 负责发布与恢复。设计文档保留决策及证据。修改文档后按各文件所在目录核对相对链接和标题锚点。不要在多处重复维护版本清单。

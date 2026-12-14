@@ -33,6 +33,7 @@ tools = pathlib.Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
 app = "im.ixz.mirecorderextender"
 entry = app + ".hook.ModuleEntry"
 provider = "io.github.libxposed.service.XposedProvider"
+status = app + ".status.StatusProvider"
 permission = app + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 require(zipfile.is_zipfile(apk), "输入不是 APK/ZIP")
 
@@ -82,12 +83,48 @@ require(len(re.findall(r" E: uses-permission\S* ", tree)) == 2, "额外 uses-per
 require(re.findall(r" A: android:protectionLevel\(.*?\)=\(type .*?\)(\S+)", tree) == ["0x2"],
         "AndroidX permission 必须为 signature")
 require("android:versionCodeMajor(" not in tree, "禁止 versionCodeMajor")
-require(f'="{provider}"' in tree and f'="{app}.XposedService"' in tree, "缺少 XposedProvider")
 require(f"launchable-activity: name='{app}.ui.MainActivity'" in badging, "管理页入口不符")
+
+# aapt 用两格缩进表示一层。只取本节点的属性，不能借用其他组件的声明。
+def children(parent, kind, indent):
+    parts = re.split("^" + " " * indent + "E: ", parent, flags=re.M)
+    return [part for part in parts[1:] if part.startswith(kind + " ")]
+
+
+def attribute(node, key, indent):
+    values = re.findall(rf"^{' ' * indent}A: android:{key}\(0x[0-9a-f]+\)=(.+)$", node, re.M)
+    return values[0].partition(" (Raw: ")[0] if len(values) == 1 else None
+
+
+applications = children(tree, "application", 4)
+require(len(applications) == 1, "模块简介所在的 application 缺失或重复")
+application = applications[0]
+ref = attribute(application, "description", 6)
+require(ref and re.fullmatch(r"@0x[0-9a-f]{8}", ref), "模块简介必须引用字符串资源")
+resources = subprocess.check_output([tools / "aapt2", "dump", "resources", apk], text=True)
+description = re.findall(rf"^    resource {ref[1:]} string/module_description\n((?:      .*\n)+)", resources, re.M)
+require(description == ['      () "为小米录音机的 AI 录音纪要添加更多可选应用。"\n'], "模块简介引用或文本不符")
+
+providers = children(application, "provider", 6)
+
+
+def check_provider(cls, authority, message):
+    matches = [p for p in providers if attribute(p, "name", 8) == f'"{cls}"'
+               or authority in (attribute(p, "authorities", 8) or "").strip('"').split(";")]
+    require(len(matches) == 1 and attribute(matches[0], "name", 8) == f'"{cls}"' and
+            attribute(matches[0], "authorities", 8) == f'"{authority}"', message)
+    return matches[0]
+
+
+component = check_provider(status, app + ".status", "状态组件缺失、重复或归属不符")
+require(attribute(component, "exported", 8) == "(type 0x12)0x0", "状态组件不得导出")
+require(attribute(component, "grantUriPermissions", 8) == "(type 0x12)0x0" and
+        not children(component, "grant-uri-permission", 8), "状态组件不得授权 URI")
+check_provider(provider, app + ".XposedService", "XposedProvider 缺失、重复或归属不符")
 
 # dexdump 遍历全部 DEX。仅保留目标类的定义，避免把常量池中的类名当作真实入口。
 descriptors = [f"L{cls.replace('.', '/')};" for cls in
-               (entry, provider, app + ".compat.framework.hyperos4.ClientGetters")]
+               (entry, provider, app + ".compat.framework.hyperos4.ClientGetters", status)]
 with subprocess.Popen([tools / "dexdump", "-d", apk], stdout=subprocess.PIPE) as process:
     selected = subprocess.check_output(
         ["awk", "-v", "targets=" + "|".join(re.escape(d) for d in descriptors),
@@ -95,7 +132,9 @@ with subprocess.Popen([tools / "dexdump", "-d", apk], stdout=subprocess.PIPE) as
         text=True, errors="replace")
     require(process.wait() == 0, "无法读取 DEX")
 classes = re.split(r"  Class descriptor\s+: '([^']+)'", selected)
-require(sorted(classes[1::2]) == sorted(descriptors), "DEX 中 ModuleEntry、XposedProvider 或 ClientGetters 缺失或重复")
+labels = ["ModuleEntry", "XposedProvider", "ClientGetters", "状态组件 StatusProvider"]
+invalid = [label for d, label in zip(descriptors, labels) if classes[1::2].count(d) != 1]
+require(not invalid, "DEX 中缺失或重复的类 " + "、".join(invalid))
 definitions = dict(zip(classes[1::2], classes[2::2]))
 module = definitions[descriptors[0]]
 require(re.search(r"Access flags\s+: .*\(PUBLIC", module) and
