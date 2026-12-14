@@ -70,6 +70,7 @@ internal class MonitorSelection(
     private val host: VoipContracts,
     private val generation: MonitorGeneration,
     private val report: (String) -> Unit,
+    private val attached: (Context) -> Unit,
     private val publish: (Context, Verified) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -99,6 +100,7 @@ internal class MonitorSelection(
             application = checkNotNull(context.applicationContext)
         }
         if (verified() == null) prepare()
+        runCatching { application?.let(attached) }
     }
 
     private fun changed() {

@@ -20,6 +20,7 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 - 进程冷启动时，由宿主初始化本机原生名单。音频组件后台仅在本轮有可用候选且能力缓存为空时复用原生只读检查。按宿主实际能力读取 AI 或普通隐私协议，分支不明确时暂停新增。管理页不得代查受限接口。
 - `hook/Readiness.kt` 定义两端共享的受保护请求和回包。仅在后台校验 Provider、模块构建、协议及配置摘要。请求必须带专用非空 `type`，禁止传入原生控制类型。音频端只响应主用户的系统调用。脱敏日志分别记录挂接组启用和返回就绪凭据，仍需单独核对框架端接受回包及真实事件。
 - `status/HostEvidence.kt` 按完整配置顺序标记最多 128 个已核实候选，必须匹配安装身份与本轮标识。后台诊断只调用 `MonitorConnection.peek()` 和 `MonitorSelection.peek(settings)`，不得触发重验、初始化名单或改变准入。音频端在原生初始化进入、退出及主线程更新名单前作废旧结果，初始化抛错时保持未知。仅本轮合并成功且无初始化在途时可发布排除系统和厂商条目的不可变掩码。名单未知与已知无可扩展应用分开处理。
+- `status/StatusClient.kt` 每次只保留一个前台请求，使用 128 位随机值和 3 秒单调时限。取消或替换后立即拒收旧回报。两个挂接组启用后，由 `HostObserver` 在独立后台队列注册和回报，使用固定私有组件，禁止根据通知更改目标。检查协议 1 与就绪协议 2 独立。`StatusProvider` 不导出、不授权 URI，先核对系统 UID 和实际调用包，再校验角色、完整配置和位集。不得记录载荷。用 `StatusProviderTest` 检查本地通知、拒收、超时和取消，原机双端注册与真实回传仍需单独验证。
 - `compat/framework/FrameworkAdapter.kt` 仅在已核实的设备、系统增量版本和 SDK 上绑定。后台核对用户解锁、安装身份、唯一 UID 归属与 Provider，按完整快照握手。`MonitorConnection.kt` 在配置或相关包变更、Binder 死亡时立即撤销旧结果，只做有界重试。系统普通表命中时原生广播缺少客户端 UID，音频组件不为这类包新增条目或补充授权。厂商已支持的条目仍按原生处理。
 - 就绪协议 2 的受保护请求附带平台 `ResultReceiver`，通过验证才保留。接收端撤销时先在本地拒绝新会话，再异步发送无载荷通知。通知只撤销本次凭据，重试沿用 Binder 死亡的有界退避。为防通知丢失，核验满 10 秒后由候选事件触发一次后台重验，不轮询或重放。后台核对安装身份和 UID 后，在访问 Provider 前立即将旧凭据收窄到两次核验的交集。新合格的应用须等回包和 Binder 校验通过才能准入。交接前任一方撤销、失联或重验失败都要立即停止新增，交接后忽略旧回调。使用 `ReadinessParcelTest` 复核平台类型和参数边界。
 - `compat/framework/hyperos4` 只在原生广播方法的同步调用中处理两次同包查询。普通表未命中、非企业、非 K 歌且来源为 7 时才核实客户端与会话。第二次资格查询沿用本次决定，退出时恢复嵌套上下文。删除或失联后只保留已准入会话的结束配对。两次查询不完整时暂停新扩展，不反优化。分别核对挂接、通过回包、首次实际补齐资格的限频日志，真实收发及录音另行取证。
@@ -56,6 +57,7 @@ git diff --cached --stat
 ./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' :app:assembleDebugAndroidTest
 ./gradlew :app:testDebugUnitTest --tests '*Monitor*Test' --tests '*SessionGateTest'
 ./gradlew :app:testDebugUnitTest --tests '*HostEvidenceTest' --tests '*MonitorConnectionTest' --tests '*MonitorGenerationTest'
+./gradlew :app:testDebugUnitTest --tests '*StatusRoundTest' :app:assembleDebug :app:assembleDebugAndroidTest
 ./gradlew :app:testDebugUnitTest --tests '*FrameworkAdapterTest' --tests '*EventPolicyTest' --tests '*MonitorConnectionTest' --tests '*SelectionStoreTest'
 ./gradlew :app:test :app:assembleDebug :app:lintDebug
 ./gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease

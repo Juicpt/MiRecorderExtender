@@ -28,6 +28,8 @@ import im.ixz.mirecorderextender.hook.HookGroup
 import im.ixz.mirecorderextender.hook.HookLog
 import im.ixz.mirecorderextender.hook.Readiness
 import im.ixz.mirecorderextender.hook.recordingsEnded
+import im.ixz.mirecorderextender.status.HostObserver
+import im.ixz.mirecorderextender.status.HostRole
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Modifier
@@ -131,6 +133,7 @@ private class FrameworkSelection(
     }
     private val reader = SelectionReader(module::getRemotePreferences, ::readFailed) { changed() }
     private val monitor = MonitorConnection(reader::current, ::probe, ::schedule, SystemClock::elapsedRealtime, log)
+    private val status by lazy { HostObserver(HostRole.FRAMEWORK, monitor::peek) }
     private val firstHit = AtomicBoolean()
     private var observing: Context? = null
     private val packages = object : BroadcastReceiver() {
@@ -194,6 +197,7 @@ private class FrameworkSelection(
         val context = application.invoke(null) as? Application ?: return null
         if (context.packageName != "android" || context.applicationInfo.uid != Process.SYSTEM_UID ||
             Process.myUserHandle() != UserHandle.getUserHandleForUid(0)) return null
+        runCatching { status.attach(context) }
         if (observing == null) {
             val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
                 addAction(Intent.ACTION_PACKAGE_CHANGED)
@@ -229,6 +233,7 @@ private class FrameworkSelection(
     override fun close() {
         reader.close()
         monitor.close()
+        runCatching { status.close() }
         schedule(0, ::stopObserving)
     }
 }

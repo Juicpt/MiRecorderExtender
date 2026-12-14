@@ -11,6 +11,8 @@ import im.ixz.mirecorderextender.core.VoipEvent
 import im.ixz.mirecorderextender.hook.HookGroup
 import im.ixz.mirecorderextender.hook.HookLog
 import im.ixz.mirecorderextender.hook.routeReadiness
+import im.ixz.mirecorderextender.status.HostObserver
+import im.ixz.mirecorderextender.status.HostRole
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Method
@@ -31,7 +33,10 @@ internal class VoipV1(
     private val enterprise = host.enterpriseActive()
     private val readiness = MonitorReadiness()
     private val settings = MonitorSettings(host, system)
-    private val selection = MonitorSelection(module::getRemotePreferences, host, readiness.generation, log::warn) { ctx, next ->
+    private val status by lazy { HostObserver(HostRole.AUDIO) { selection.peek(settings) } }
+    private val selection: MonitorSelection = MonitorSelection(
+        module::getRemotePreferences, host, readiness.generation, log::warn, { status.attach(it) },
+    ) { ctx, next ->
         settings.update(ctx, next, redraw = true)
     }
 
