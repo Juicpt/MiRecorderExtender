@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在当前 HyperOS 的原生 AI 录音纪要中添加第三方应用，以同机飞书为基准验证 Lark，交付可安装 APK、源码和实测记录。
+**Goal:** 在当前 HyperOS 的原生 AI 录音纪要中添加第三方应用，以同机飞书为基准验证 Lark，交付可安装 APK、源码、实测记录以及 GitHub Actions 自动打包与发版流程。
 
 **Architecture:** 管理页只写候选，两个 Hook 进程消费只读快照。系统框架仅在原生 VoIP 事件内补充资格，音频组件合并名单并保留原生开关、录音和 AI 流程。每个组件独立检查兼容性，规则由可在 JVM 上回归的纯 Kotlin 代码处理。
 
-**Tech Stack:** Kotlin、Jetpack Compose、Material 3、AndroidX、libxposed API 与 Service 102.0.0、Gradle Kotlin DSL、JUnit、Compose UI Test。
+**Tech Stack:** Kotlin、Jetpack Compose、Material 3、AndroidX、libxposed API 与 Service 102.0.0、Gradle Kotlin DSL、JUnit、Compose UI Test、GitHub Actions、Android Build Tools、GitHub CLI。
 
-**Spec:** [已批准的第二稿](../specs/2026-12-14-mirecorderextender-design.md)（`e1108a8`）。执行前同读 [AGENTS.md](../../../AGENTS.md)。
+**Spec:** [已批准的第二稿](../specs/2026-12-14-mirecorderextender-design.md)（`e1108a8`）。计划第二稿依用户追加需求增加任务 7，接入 GitHub Actions 自动打包与发版。执行前同读 [AGENTS.md](../../../AGENTS.md)。
 
 ## Global Constraints
 
@@ -18,6 +18,7 @@
 - 只扩展明确选择的应用。保留原生源类型 7、授权、隐私、厂商禁用、企业策略、通知与停止流程。新增默认关闭。提示语和状态按设计原文。
 - 不写全局设置、伪造广播或直接调用录音及云服务。无后台常驻、联网、录音、存储、通知及 root 权限。主用户完整应用搜索如需 `QUERY_ALL_PACKAGES`，说明原因并核查合并清单。
 - 稳定开源库优先。每阶段按下列红灯、绿灯和审核步骤执行，提交仅含当期路径，更新计划勾选与受影响的开发说明。不得提交私钥、设备信息、厂商二进制、反编译源码或私人内容。
+- PR、分支推送和手动构建只产生测试产物。仅远端正式版本标签触发自动发版。工作流实现、离线验证、GitHub 实际运行和正式发布单独报告。当前仓库没有配置远端，本计划不包含代用户创建远端、推送代码或触发首发。
 
 ## Review Focus
 
@@ -26,6 +27,8 @@
 3. 同名应用、同包重装或原生接管时，名称与残留开关不能替代用户本轮确认。由任务 2、3、4 验证。
 4. 同包重叠会话、一侧停用或移除后迟到的停止事件不能终止别人的录音。由任务 4、5 验证。
 5. 系统名单方法从无关位置调用、嵌套、原生抛错或被内联时不得扩大影响、再次调用或虚报成功。由任务 5、6 验证。
+
+发版另需验证签名错误、标签错配、PR 获取发布权限和重跑覆盖附件的风险，见任务 7。自动构建不能代替通话验收。
 
 ---
 
@@ -40,6 +43,7 @@
 | `K/config`、`K/ui` | 远程配置、包查询、Compose 管理页 |
 | `K/hook`、`M/resources/META-INF/xposed` | 进程分发、异常隔离、Hook 生命周期和声明 |
 | `docs/compatibility.md`、`README.md`、`AGENTS.md` | 实测证据、用户说明、开发约定 |
+| `.github/workflows/android.yml`、`scripts/`、`docs/releasing.md` | 自动构建与发版、可本地复现的校验、维护者签名与恢复指引 |
 
 测试片段列出要断言的结果，构造数据由各测试文件的局部夹具提供。各任务先执行指定测试确认因预期行为缺失而失败，构建环境错误单独排除。每项完成时核对 `git diff --cached --check`、`git diff --cached --stat` 和提交后的 `git status --short`，不使用全仓暂存。
 
@@ -169,4 +173,41 @@ bash scripts/check-apk.sh app/build/outputs/apk/debug/app-debug.apk
 - [ ] 3. 核实包名和原有安装状态后安装 APK。检查模块加载、作用域和两个目标内的实际回调。涉及系统重启时确认影响和窗口。用原生页面检验搜索、添加、默认关闭、单独开关、重复刷新、删除、重加、停用与恢复。验证无关应用和已有飞书设置保持不变。
 - [ ] 4. 依设计对比提示后手动与原生自动模式、两端轮流发言、耳机回放、停止保存、转写、纪要及普通录音。检查迟到停止、进程异常和兼容性回退。若系统方法没有命中，记录证据并补针对性失败测试，再修复和重跑受影响阶段。
 - [ ] 5. 写中文安装、构建、兼容性、故障恢复、已知限制和隐私说明。记录事实等级及回滚结果，补齐 Apache-2.0 许可证和依赖归属。核对所有文档命令与最终 APK 摘要。修复后必须重验最终产物。
-- [ ] 6. 提交 `docs: 交付构建验证、兼容性记录和使用说明`，检查剩余文件、分阶段提交及最终差异，独立审阅后给出可安装文件和实际验证结果。不推送、不发布。
+- [ ] 6. 提交 `docs: 交付构建验证、兼容性记录和使用说明`，保留本地测试 APK 和校验值供任务 7 复核。
+
+### 任务 7　GitHub Actions 自动打包与发版
+
+**文件**　新增 `.github/workflows/android.yml`、`scripts/check-release.sh`、`scripts/publish-release.sh`、`scripts/test-release.sh` 和 `docs/releasing.md`。更新 `app/build.gradle.kts`、`gradle.properties`、`scripts/check-apk.sh`、`.gitignore`、`README.md` 和 `AGENTS.md`。
+
+**接口**　沿用任务 6 的 APK 检查，正式包另用 `bash scripts/check-release.sh <tag> <apk> <expected-cert-sha256>` 检查正式签名和版本。版本名以 `gradle.properties` 中的 `VERSION_NAME` 为唯一来源。只接受无前导零的三段十进制版本，使用 `vX.Y.Z` 标签，APK 的 `versionName` 为 `X.Y.Z`。`versionCode = X * 1000000 + Y * 1000 + Z`，Y 和 Z 各为 0 至 999，总值为 1 至 2100000000。构建和校验必须使用相同的版本规则，正式发布须高于已发布的稳定版本。该规则仅用于模块自身，绝不限制录音机版本。
+
+| [触发事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows) | 执行内容 | 产物与权限 |
+| --- | --- | --- |
+| `pull_request`、分支 `push`、`workflow_dispatch` | 校验 Wrapper，运行单元测试、Lint，构建 Debug、Android 测试包及未签名 Release，核对测试 APK | 只读源码。上传按提交区分的 Debug APK、SHA-256 和测试报告，保留 14 天。手动选中标签也不发布 |
+| `push` 到 `v*` 标签 | 同样执行构建和检查，再严格验证正式标签、版本和目标提交。只有全部通过才进入签名与发布作业 | 仅签名作业接触受保护的密钥，仅发布作业获得 `contents: write`。正式附件为 `MiRecorderExtender-vX.Y.Z.apk` 及同名 `.apk.sha256` |
+
+按 [GitHub 安全使用建议](https://docs.github.com/en/actions/reference/security/secure-use) 固定完整提交。以下为本次核对的候选，实施及升级时复核发布来源与输入参数。
+
+| Action | 正式发布 | 对应提交 |
+| --- | --- | --- |
+| `actions/checkout` | [v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1) | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
+| `actions/setup-java` | [v6.3.0](https://github.com/actions/setup-java/releases/tag/v6.3.0) | `d1374f8ac74474200d16ef8ecee22c7ae7a51880` |
+| `gradle/actions/setup-gradle` | [v6.5.0](https://github.com/gradle/actions/releases/tag/v6.5.0) | `e8fca55a592a1b6a1217db26eec54c8faaf5aceb` |
+| `actions/upload-artifact` | [v7.0.2](https://github.com/actions/upload-artifact/releases/tag/v7.0.2) | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
+| `actions/download-artifact` | [v8.0.2](https://github.com/actions/download-artifact/releases/tag/v8.0.2) | `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
+
+- [ ] 1. 写 `scripts/test-release.sh`，使用临时目录、一次性测试证书和本地模拟的 GitHub CLI 响应。断言合法版本匹配时通过，非正式标签、版本倒退、错误证书、错误包名、可调试包、缺密钥或校验失败时不执行发布。验证同标签并发和重跑不会覆盖资产。用事件样例覆盖外部 PR、分支、手动选择标签、真正的标签推送和删除标签，仅新建的正式标签可进入发布分支。
+
+```sh
+bash scripts/test-release.sh
+# v1.2.3 对应 versionName 1.2.3 和 versionCode 1002003
+# v1.2、v1.2.3-rc.1、v1.02.3、v1.1000.0 不能发布
+# 已发布的相同附件保持不变，冲突或不完整的草稿保留并报告
+```
+
+- [ ] 2. 先运行上述测试，确认缺少版本校验或工作流会失败。将任务 1 的构建版本接入上述规则，并用实际生成的 APK 元数据验证，不依靠文件名判定版本或签名。
+- [ ] 3. 实现只读 `build` 作业。固定受维护的官方与 Gradle Actions 到核实过的完整提交 SHA，注释对应正式版本。使用 Ubuntu、JDK 17、固定 SDK 组件和 Wrapper，执行任务 6 的构建与包检查，再运行 `./gradlew :app:assembleRelease`。上传测试产物和测试报告，未签名包仅供同一次标签运行后续作业使用。产物缺失必须失败。不用 `pull_request_target` 运行来稿，不向 PR 提供签名环境，不复用外部 PR 产物发版。
+- [ ] 4. 实现标签专用 `sign` 作业，依赖本次 `build`。只允许正式标签指向默认分支可达的已测提交。在受保护的 [GitHub Environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) `release` 中限定发布标签，使用环境 Secrets `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 和环境变量 `RELEASE_CERT_SHA256`。签名步骤才注入所需值，私钥只在临时目录解码，退出时清理。先检查对齐，再用 [apksigner](https://developer.android.com/tools/apksigner) 签名并验证证书指纹，复用包检查，生成校验文件。缺少配置时明确失败，绝不使用 Debug 密钥代替。签名后的文件不再修改。
+- [ ] 5. 实现 `publish` 作业。只对新建、未删除的正式标签调用 `bash scripts/publish-release.sh <tag> <commit> <apk>`。使用同一次运行的签名产物，核对摘要和标签指向后，用 [GitHub CLI](https://cli.github.com/manual/gh_release_create) 的 `--verify-tag --draft --generate-notes` 创建带附件的草稿。核实远端附件与本地摘要一致后自动发布，附上对应提交的兼容性记录链接。按发布仓库串行执行，禁止取消正在发布的任务。先检查同版本，已发布且内容相同则跳过，否则才核对版本递增。内容冲突、现有草稿不完整或远端查询异常时停止并给出恢复指引，不删除标签、不覆盖资产。
+- [ ] 6. 运行 `actionlint .github/workflows/android.yml`、`bash -n scripts/check-release.sh`、`bash scripts/test-release.sh` 和完整 Gradle 检查。用一次性密钥对未签名 Release 走本地签名与验签，确保测试密钥和模拟发布不离开本机。检查日志与上传路径不含密钥、凭据或原机材料。若未在 GitHub 执行，明确保留远端触发、环境保护和正式签名发布待验证。
+- [ ] 7. 在 `docs/releasing.md` 说明远端首次配置、标签保护、[密钥管理](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)、固定证书备份、版本递增、失败恢复和已发布版本修复方式。README 区分临时测试签名与正式签名，提示不同签名无法直接覆盖安装。同步开发约定，提交 `ci: 自动构建 Android 测试包并按版本标签签名发版`，复核全部阶段和最终工作区。仅交付已验证的本地产物，不自动推送或创建真实 Release。
