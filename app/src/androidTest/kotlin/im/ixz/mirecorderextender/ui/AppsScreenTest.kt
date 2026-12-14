@@ -12,13 +12,20 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import im.ixz.mirecorderextender.config.ConnectionState
 import im.ixz.mirecorderextender.config.SelectionStore
 import im.ixz.mirecorderextender.core.AppIdentity
 import im.ixz.mirecorderextender.core.Snapshot
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -146,5 +153,108 @@ class AppsScreenTest {
         compose.onNodeWithText("确认添加").performClick()
         compose.onNodeWithText("应用或原生列表已变化，请重新选择").performScrollTo().assertIsDisplayed()
         assertEquals(Snapshot.EMPTY, connection.value.snapshot)
+    }
+}
+
+class CatalogRefreshTest {
+    private val row = AppRow("会议", "org.example.meeting", AppIdentity("org.example.meeting", 10001, 123L, "a".repeat(64)))
+    private val visible = Catalog(listOf(row))
+    private val hidden = Catalog(emptyList(), visible = false)
+    private val writes = mutableListOf<Snapshot>()
+
+    private fun exercise(
+        snapshot: Snapshot = Snapshot.EMPTY,
+        read: () -> Catalog,
+        verify: (AppIdentity) -> Boolean = { true },
+        actions: suspend AppsViewModel.() -> Unit,
+    ) = runBlocking(Dispatchers.Main) {
+        val store = ViewModelStore()
+        try {
+            val service = MutableStateFlow(ConnectionState(connected = true, writable = true, snapshot = snapshot))
+            val factory = viewModelFactory {
+                initializer {
+                    AppsViewModel(service, read, verify) { next ->
+                        writes.add(next)
+                        service.value = service.value.copy(snapshot = next)
+                        Result.success(next)
+                    }
+                }
+            }
+            val model = ViewModelProvider.create(store, factory)[AppsViewModel::class.java]
+            withTimeout(10_000) {
+                model.refresh()
+                model.state.first { it.catalog != null }
+                model.actions()
+            }
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun visibilityLostWhileConfirmingRejectsEvenValidPackage() {
+        var catalog = visible
+        exercise(read = { catalog }) {
+            onAction(AppsAction.Add(row))
+            assertEquals(row, state.value.edit?.row)
+            catalog = hidden
+            refresh()
+            val refreshed = state.first { it.catalog == hidden }
+            onAction(AppsAction.Confirm)
+            state.first { !it.saving }
+            assertEquals(0, writes.size)
+            assertNull(refreshed.edit)
+        }
+    }
+
+    @Test
+    fun refreshInFlightRejectsStaleAdd() {
+        val release = CountDownLatch(1)
+        var block = false
+        exercise(read = {
+            if (block) check(release.await(5, TimeUnit.SECONDS))
+            visible
+        }) {
+            try {
+                onAction(AppsAction.Add(row))
+                block = true
+                refresh()
+                onAction(AppsAction.Confirm)
+                onAction(AppsAction.Add(row))
+                onAction(AppsAction.Confirm)
+                state.first { !it.saving }
+                assertEquals(0, writes.size)
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun nativeTakeoverWhileVerifyingPreventsCommit() {
+        var catalog = visible
+        val release = CountDownLatch(1)
+        exercise(read = { catalog }, verify = { release.await(5, TimeUnit.SECONDS) }) {
+            onAction(AppsAction.Add(row))
+            onAction(AppsAction.Confirm)
+            assertEquals(true, state.value.saving)
+            catalog = Catalog(listOf(row.copy(native = true)))
+            refresh()
+            state.first { it.catalog == catalog }
+            release.countDown()
+            state.first { !it.saving }
+            assertEquals(0, writes.size)
+        }
+    }
+
+    @Test
+    fun invisibleCatalogStillAllowsRemovingSavedCandidate() {
+        val snapshot = Snapshot.EMPTY.add(checkNotNull(row.identity))
+        exercise(snapshot, read = { hidden }) {
+            onAction(AppsAction.Remove(hidden.selected(snapshot).single()))
+            onAction(AppsAction.Confirm)
+            state.first { !it.saving }
+            assertEquals(listOf(Snapshot(2, emptyList())), writes)
+        }
     }
 }

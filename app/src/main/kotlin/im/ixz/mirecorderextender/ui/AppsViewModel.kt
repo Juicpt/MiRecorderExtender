@@ -30,6 +30,7 @@ enum class Notice { ADDED, REMOVED, FAILED, CHANGED }
 data class AppsState(
     val connection: ConnectionState = ConnectionState(),
     val catalog: Catalog? = null,
+    val refreshing: Boolean = false,
     val browsing: Boolean = false,
     val query: String = "",
     val edit: Edit? = null,
@@ -42,7 +43,7 @@ data class AppsState(
     val full get() = connection.snapshot.entries.size >= 128
 
     fun available(): List<AppRow> {
-        if (catalog?.visible != true || !catalog.primaryUser) return emptyList()
+        if (refreshing || catalog?.visible != true || !catalog.primaryUser) return emptyList()
         val selected = connection.snapshot.entries.mapTo(mutableSetOf()) { it.identity.packageName }
         return AppCatalog.filter(catalog.rows, query).filterNot { it.packageName in selected }
     }
@@ -70,9 +71,12 @@ class AppsViewModel(
 
     fun refresh() {
         refreshJob?.cancel()
+        // 刷新开始即撤销过期的添加确认。移除只依赖已保存的候选和本轮标识。
+        val old = state.value
+        mutable.value = old.copy(refreshing = true, edit = old.edit?.takeIf { it.remove != null })
         refreshJob = viewModelScope.launch {
             val catalog = withContext(Dispatchers.IO) { read() }
-            mutable.value = state.value.copy(catalog = catalog)
+            mutable.value = state.value.copy(catalog = catalog, refreshing = false)
         }
     }
 
@@ -107,6 +111,8 @@ class AppsViewModel(
                 if (edit.remove != null) snapshot.remove(edit.remove) else {
                     val identity = checkNotNull(edit.row.identity)
                     check(withContext(Dispatchers.IO) { verify(identity) })
+                    // 核对签名期间目录可能失去可见性、应用可能重装或被原生接管。
+                    check(edit.row in state.value.available())
                     snapshot.add(identity)
                 }
             }.getOrNull()

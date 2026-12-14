@@ -226,7 +226,7 @@ private fun Fact(@StringRes label: Int, value: String) {
 @Composable
 private fun Browser(state: AppsState, onAction: (AppsAction) -> Unit) {
     val catalog = state.catalog
-    val rows = remember(catalog, state.query, state.connection.snapshot) { state.available() }
+    val rows = remember(catalog, state.refreshing, state.query, state.connection.snapshot) { state.available() }
     val focus = LocalFocusManager.current
     val back = stringResource(R.string.back)
     val tint = colors.onSurface
@@ -273,7 +273,7 @@ private fun Browser(state: AppsState, onAction: (AppsAction) -> Unit) {
     LazyColumn(state = list, contentPadding = PaddingValues(vertical = 14.dp)) {
         item {
             val message = when {
-                catalog == null -> R.string.loading
+                catalog == null || state.refreshing -> R.string.loading
                 !catalog.visible -> R.string.no_visibility
                 state.full -> R.string.limit
                 !state.writable -> R.string.read_only
@@ -281,7 +281,7 @@ private fun Browser(state: AppsState, onAction: (AppsAction) -> Unit) {
                 else -> null
             }
             if (message != null) Caption(message, Modifier.padding(8.dp, 8.dp))
-            if (catalog?.visible == true && rows.isEmpty()) {
+            if (!state.refreshing && catalog?.visible == true && rows.isEmpty()) {
                 val empty = if (state.query.isBlank()) R.string.none_available else R.string.no_results
                 Text(stringResource(empty), Modifier.fillMaxWidth().padding(vertical = 36.dp), textAlign = TextAlign.Center)
             }
