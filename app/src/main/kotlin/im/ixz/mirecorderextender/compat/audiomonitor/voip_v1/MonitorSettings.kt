@@ -9,11 +9,11 @@ import java.lang.ref.WeakReference
 
 private const val MARKER = "${MonitorSelection.PREFIX}switch/"
 private const val OPEN = "persist.sys.voip_record.open"
-private const val PRIVACY = "persist.sys.voip_record_ai.privacy"
 
 internal fun Context.data(): SharedPreferences = getSharedPreferences("data", Context.MODE_PRIVATE)
 internal fun SharedPreferences.globalEnabled() = getString(OPEN, null) == "true"
-internal fun SharedPreferences.privacyAgreed() = getString(PRIVACY, null) == "accept"
+internal fun SharedPreferences.privacyAgreed(host: VoipContracts) =
+    privacyAgreed(host.region(), host.aiCapability()) { getString(it, null) }
 internal fun SharedPreferences.hasMarker(pkg: String) = contains(MARKER + pkg)
 internal fun SharedPreferences.state(candidate: Candidate, vendor: Boolean): SwitchState {
     val pkg = candidate.identity.packageName
@@ -26,21 +26,29 @@ internal class MonitorSettings(private val host: VoipContracts) {
     private var published: Rows? = null
     private var displayed: Rows? = null
     private var vendorKeys = emptySet<String>()
-    var vendor = emptySet<String>()
-        private set
+    private var vendor: Set<String>? = null
+
+    fun vendorEntry(pkg: String): Boolean? = vendor?.contains(pkg)
+
+    // Provider 不初始化原生名单。首次需要区分厂商接管与单侧支持时，让宿主初始化本机配置。
+    fun ensureVendor(context: Context) {
+        if (vendor == null || !host.lists.initialized()) {
+            vendor = host.lists.vendorPackages { host.initialize.invoke(null, context.applicationContext) }
+        }
+    }
 
     /** 仅在主线程进入原生页面或更新云配置。冷启动时宿主可能还没有初始化任何数组。 */
     fun update(context: Context, verified: Verified?, redraw: Boolean = false) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        if (!host.lists.initialized()) return
         vendor = host.lists.vendorPackages()
+        val currentVendor = vendor ?: return
         val installed = verified?.rows.orEmpty().filterValues { it.present(context.packageManager) }
         if (verified != null && verified.snapshot.revision > 0) {
-            reconcile(context.data(), installed)
+            reconcile(context.data(), installed, currentVendor)
         }
         val merged = host.lists.merge(installed.values.map { it.entry })
         val pairs = merged.keys.zip(merged.packages)
-        vendorKeys = pairs.filter { it.second in vendor }.map { it.first }.toSet()
+        vendorKeys = pairs.filter { it.second in currentVendor }.map { it.first }.toSet()
         val byKey = pairs.mapNotNull { (key, pkg) ->
             installed[pkg]?.let { key to it }
         }.toMap()
@@ -56,11 +64,10 @@ internal class MonitorSettings(private val host: VoipContracts) {
 
     fun extensionKey(key: String) = key !in vendorKeys && key.startsWith(MonitorSelection.PREFIX)
 
-    // 进程冷启动时原生数组尚未初始化。此时仍要核对上次明确开启的本轮标识。
-    fun includes(row: InstalledRow): Boolean = !host.lists.initialized() ||
+    fun includes(row: InstalledRow): Boolean = vendor != null && host.lists.initialized() &&
         published?.byKey?.containsValue(row) == true
 
-    private fun reconcile(data: SharedPreferences, installed: Map<String, InstalledRow>) {
+    private fun reconcile(data: SharedPreferences, installed: Map<String, InstalledRow>, vendor: Set<String>) {
         val editor = data.edit()
         var dirty = false
         // 仅清理本模块曾经确认的包。厂商接管后的开关值完全由原生维护。
@@ -97,7 +104,7 @@ internal class MonitorSettings(private val host: VoipContracts) {
         val pkg = row.entry.packageName
         val accepted = enabled && selection.verified()?.rows?.get(pkg) == row &&
             row.present(context.packageManager) && data.getString(pkg, null) == "true" &&
-            data.globalEnabled() && data.privacyAgreed() && !host.blocked(context, pkg)
+            data.globalEnabled() && data.privacyAgreed(host) && !host.blocked(context, pkg)
         val editor = data.edit()
         if (accepted) editor.putString(MARKER + pkg, row.candidate.token) else editor.remove(MARKER + pkg)
         if (!editor.commit()) {

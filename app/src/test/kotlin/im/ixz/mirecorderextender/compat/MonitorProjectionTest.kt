@@ -14,17 +14,39 @@ class MonitorProjectionTest {
     private val fields = CloudFields(Sample::class.java)
     private val extra = NativeEntry("example.chat", "Chat", "extra", listOf("Meeting"))
 
+    @Test fun coldReceiverLoadsVendorTakeoverBeforeCheckingExtensionConsent() {
+        Sample.reset()
+        Sample.sPakages = null
+        var initializations = 0
+        val vendor = fields.vendorPackages {
+            initializations++
+            Sample.reset()
+        }
+        assertEquals(1, initializations)
+        assertEquals(PassThrough.NATIVE, frameworkPolicy(true, vendor?.contains("vendor.app"), true, false))
+        assertEquals(PassThrough.CHECK, frameworkPolicy(true, vendor?.contains("unlisted.app"), true, false))
+        assertEquals(setOf("vendor.app"), fields.vendorPackages { error("initialized twice") })
+    }
+
+    @Test fun unresolvedVendorConfigurationIsDistinctFromConfirmedAbsence() {
+        Sample.reset()
+        Sample.sPakages = null
+        assertEquals(null, fields.vendorPackages { })
+        Sample.reset()
+        assertEquals(false, fields.vendorPackages()?.contains("example.chat"))
+    }
+
     @Test fun stickyCloudFlagNeverMakesOldExtensionNative() {
         Sample.reset()
         fields.merge(listOf(extra))
-        assertEquals(listOf("vendor.app", "example.chat"), Sample.sPakages.toList())
+        assertEquals(listOf("vendor.app", "example.chat"), Sample.sPakages?.toList())
         assertEquals(setOf("vendor.app"), fields.vendorPackages())
         val published = Sample.sPakages
         fields.merge(listOf(extra))
         assertSame(published, Sample.sPakages)
-        assertEquals(listOf("vendor.app", "example.chat"), Sample.sPakages.toList())
+        assertEquals(listOf("vendor.app", "example.chat"), Sample.sPakages?.toList())
         fields.merge(emptyList())
-        assertEquals(listOf("vendor.app"), Sample.sPakages.toList())
+        assertEquals(listOf("vendor.app"), Sample.sPakages?.toList())
         assertEquals(listOf("Call"), Sample.sAvtivityList)
         assertEquals(listOf("vendor.app"), Sample.sVoipPkgList)
     }
@@ -64,7 +86,7 @@ class MonitorProjectionTest {
     }
 
     private object Sample {
-        @JvmField var sPakages = arrayOf("vendor.app")
+        @JvmField var sPakages: Array<String>? = arrayOf("vendor.app")
         @JvmField var sTitleName = arrayOf("会议")
         @JvmField var sTitleName_en = arrayOf("Meet")
         @JvmField var KAY_VOIP_APPS = arrayOf("vendor")

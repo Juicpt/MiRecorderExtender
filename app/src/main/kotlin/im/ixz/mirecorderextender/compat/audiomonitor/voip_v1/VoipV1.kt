@@ -24,6 +24,10 @@ internal class VoipV1(
     private val log: HookLog,
 ) {
     private val gate = SessionGate()
+    private val commandObserver = ServiceObservation { pkg, direct ->
+        runCatching { gate.serviceResult(pkg, host.activePackage(), direct) }
+            .onFailure { selection.failed("服务归属核验失败") }
+    }
     private val system = host.supportedPackages()
     private val enterprise = host.enterpriseActive()
     private val readiness = MonitorReadiness()
@@ -39,6 +43,7 @@ internal class VoipV1(
             bind(host.change, ::changed),
             bind(host.receive, ::receive),
             bind(host.command, ::observeCommand),
+            bind(host.allowed, ::observeAllowed),
             bind(host.destroy) {
                 gate.displaceExtension()
                 it.proceed()
@@ -109,10 +114,21 @@ internal class VoipV1(
     }
 
     private fun observeCommand(chain: Chain): Any? {
-        // 工具箱可直接到达服务，即使包名相同，也不能沿用扩展会话的停止权。
-        val state = runCatching { (chain.getArg(0) as Intent).getIntExtra("state", -1) }.getOrNull()
-        if (state != 1 && state != 3) gate.displaceExtension()
-        return chain.proceed()
+        val service = chain.thisObject ?: return chain.proceed()
+        val intent = chain.getArg(0) as? Intent ?: return chain.proceed()
+        return commandObserver.command(
+            service, intent.getStringExtra("pkg"), intent.getIntExtra("source", -1),
+            intent.getIntExtra("state", 1),
+        ) { chain.proceed() }
+    }
+
+    private fun observeAllowed(chain: Chain): Any? {
+        val result = chain.proceed()
+        commandObserver.allowed(
+            chain.thisObject, chain.getArg(0) as? String, chain.getArg(1) as Int,
+            chain.getArg(2) as Int, result == true,
+        )
+        return result
     }
 
     private fun receive(chain: Chain): Any? {
@@ -122,7 +138,7 @@ internal class VoipV1(
         val decision = runCatching {
             decide(chain.getArg(0) as Context, intent, pkg)
         }.onFailure { selection.failed("接收事件核验失败") }.getOrDefault(
-            if (pkg in system && pkg in settings.vendor) Decision.NATIVE else Decision.IGNORE,
+            if (pkg in system && settings.vendorEntry(pkg) == true) Decision.NATIVE else Decision.IGNORE,
         )
         if (decision == Decision.IGNORE) return null
         try {
@@ -145,8 +161,9 @@ internal class VoipV1(
             return paired
         }
         val selected = selection.current().entries.any { it.identity.packageName == pkg } ||
-            (pkg in system && pkg !in settings.vendor && context.data().hasMarker(pkg))
-        if (frameworkPolicy(pkg in system, pkg in settings.vendor, selected, enterprise) == PassThrough.NATIVE) {
+            (pkg in system && settings.vendorEntry(pkg) != true && context.data().hasMarker(pkg))
+        if (state == 3 && selected) settings.ensureVendor(context)
+        if (frameworkPolicy(pkg in system, settings.vendorEntry(pkg), selected, enterprise) == PassThrough.NATIVE) {
             return if (state == 1 || state == 3) gate.decide(event.copy(native = true), false) else Decision.NATIVE
         }
         if (state != 3 && state != 1) return Decision.IGNORE
@@ -167,8 +184,8 @@ internal class VoipV1(
             ready = group.enabled,
             blocked = host.blocked(context, pkg),
             globalEnabled = data.globalEnabled(),
-            privacyAgreed = data.privacyAgreed(),
-            enabledForToken = data.state(row.candidate, pkg in settings.vendor).isEnabledForCurrentToken,
+            privacyAgreed = data.privacyAgreed(host),
+            enabledForToken = data.state(row.candidate, settings.vendorEntry(pkg) == true).isEnabledForCurrentToken,
             serviceIdle = host.activePackage().isEmpty(),
             structureReady = RecorderProbe.checkStructure(RecorderProbe.inspect(context)).isReady,
         )

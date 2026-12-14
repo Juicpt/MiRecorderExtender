@@ -31,6 +31,18 @@ internal class VoipContracts(loader: ClassLoader) {
     private val preference = loader.loadClass("androidx.preference.Preference")
     private val receiver = loader.loadClass("$ROOT.VoipRecordIntentReceiver")
     private val service = loader.loadClass("$ROOT.MiuiVoipRecorderService")
+    private val manager = loader.loadClass("com.xiaomi.xms.ai.recorder.AIRecorderManager")
+    private val singleton = manager.getDeclaredField("instance").apply {
+        check(type == manager && Modifier.isStatic(modifiers))
+    }
+    private val capability = manager.getDeclaredField("isSupportAICapability").apply {
+        check(type == Boolean::class.javaObjectType && !Modifier.isStatic(modifiers) && Modifier.isVolatile(modifiers))
+        isAccessible = true
+    }
+    private val support = loader.loadClass("$HOST.utils.Utils")
+        .method("isSupportAIRecorder", Boolean::class.java, Context::class.java, static = true)
+    private val regionProperty = loader.loadClass("miuix.core.util.SystemProperties")
+        .method("get", String::class.java, String::class.java, String::class.java, static = true)
     private val provider = loader.loadClass("$ROOT.VoipContentProvider")
     private val block = loader.loadClass("$ROOT.utils.BlockListHelper")
     private val blocker = block.getConstructor(Context::class.java)
@@ -55,12 +67,25 @@ internal class VoipContracts(loader: ClassLoader) {
     val receive = receiver.method("onReceive", Void.TYPE, Context::class.java, Intent::class.java)
     val call = provider.method("call", Bundle::class.java, String::class.java, String::class.java, Bundle::class.java)
     val command = service.method("onStartCommand", Int::class.java, Intent::class.java, Int::class.java, Int::class.java)
+    val allowed = service.method(
+        "isRecordingAllowed", Boolean::class.java, String::class.java, Int::class.java, Int::class.java,
+    )
     val destroy = service.method("onDestroy", Void.TYPE)
     val key = preference.getMethod("getKey").apply { check(returnType == String::class.java) }
     val resumed = fragment.getMethod("isResumed").apply { check(returnType == Boolean::class.java) }
     val context = fragment.getDeclaredField("mContext").apply {
         check(type == Context::class.java && !Modifier.isStatic(modifiers))
         isAccessible = true
+    }
+
+    fun region() = regionProperty.invoke(null, "ro.miui.region", "") as String
+    fun aiCapability() = capability.get(singleton.get(null)) as Boolean?
+
+    // 只从音频组件后台发起原生能力读取。返回 false 也可能是超时，必须复核可空缓存。
+    fun confirmProtocol(context: Context) {
+        if (region() != "CN" || aiCapability() != null) return
+        support.invoke(null, context)
+        checkNotNull(aiCapability())
     }
 
     fun blocked(context: Context, pkg: String) = isBlocked.invoke(blocker.newInstance(context), pkg) as Boolean

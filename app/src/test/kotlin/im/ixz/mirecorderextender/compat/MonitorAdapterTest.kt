@@ -2,6 +2,7 @@ package im.ixz.mirecorderextender.compat
 
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.StartChecks
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.switchState
+import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.privacyAgreed
 import im.ixz.mirecorderextender.core.AppIdentity
 import im.ixz.mirecorderextender.core.NativeEntry
 import im.ixz.mirecorderextender.core.NativeList
@@ -68,6 +69,28 @@ class MonitorAdapterTest {
         assertTrue(readded.resetNative)
         assertFalse(readded.isEnabledForCurrentToken)
         assertTrue(switchState(candidate, "true", null, vendor = false).resetNative)
+    }
+
+    @Test fun currentHostPrivacyBranchWinsOverStaleAgreement() {
+        val plainOnly = mapOf(
+            "persist.sys.voip_record_ai.privacy" to "reject", "persist.sys.voip_record.privacy" to "accept",
+        )
+        val aiOnly = mapOf(
+            "persist.sys.voip_record_ai.privacy" to "accept", "persist.sys.voip_record.privacy" to "reject",
+        )
+        assertTrue(privacyAgreed("CN", false, plainOnly::get))
+        assertFalse(privacyAgreed("CN", true, plainOnly::get))
+        assertTrue(privacyAgreed("CN", true, aiOnly::get))
+        assertFalse(privacyAgreed("CN", false, aiOnly::get))
+        assertFalse(privacyAgreed("CN", true) { null })
+    }
+
+    @Test fun unknownCapabilityDoesNotFallBackToConsentAndCanRecover() {
+        val values = mapOf("persist.sys.voip_record_ai.privacy" to "accept")
+        assertFalse(privacyAgreed("CN", null, values::get))
+        assertTrue(privacyAgreed("CN", true, values::get))
+        assertFalse(privacyAgreed("CN", false, values::get))
+        assertFalse(privacyAgreed("", true, values::get))
     }
 
     @Test fun blockedOrDisabledNeverStarts() {

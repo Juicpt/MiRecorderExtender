@@ -23,7 +23,10 @@ internal class CloudFields(owner: Class<*>) {
 
     fun initialized(): Boolean = fields.first().get(null) != null
 
-    fun vendorPackages(): Set<String> = original(readFields()).packages.toSet()
+    fun vendorPackages(initialize: () -> Unit = {}): Set<String>? {
+        if (!initialized()) initialize()
+        return if (initialized()) original(readFields()).packages.toSet() else null
+    }
 
     private fun readFields() = fields.map { checkNotNull(it.get(null)) }
 

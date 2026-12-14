@@ -85,6 +85,7 @@ internal class MonitorSelection(
                 check(host.protectedComponents(pm) && !host.enterpriseActive())
                 check(RecorderProbe.checkStructure(RecorderProbe.inspect(context)).isReady)
                 val rows = snapshot.entries.mapNotNull { installed(pm, it) }
+                if (rows.isNotEmpty() && current() === snapshot) host.confirmProtocol(context)
                 Verified(snapshot, rows.associateBy { it.entry.packageName })
             }
             main.post {

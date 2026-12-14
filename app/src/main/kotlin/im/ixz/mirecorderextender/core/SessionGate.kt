@@ -24,7 +24,6 @@ class SessionGate {
         if (!event.starting && nativeSessions.remove(key.copy(native = true))) return Decision.NATIVE
         if (event.native) {
             if (event.starting) {
-                displaceExtension()
                 retired -= key.copy(native = false)
                 if (nativeSessions.size < LIMIT) nativeSessions += key else uncertain = true
             }
@@ -51,6 +50,16 @@ class SessionGate {
     fun wasExtension(event: VoipEvent): Boolean {
         val key = event.copy(starting = true, native = false)
         return extension == key || key in retired
+    }
+
+    // 广播只是请求。只有服务实际切换了活动包，或已接纳同包的原生命令，才交出停止权。
+    @Synchronized
+    fun serviceResult(requested: String?, active: String, toolbox: Boolean) {
+        val owner = extension ?: return
+        if (active.isEmpty() || requested != active) return
+        if (owner.packageName != active || toolbox || nativeSessions.any { it.packageName == active }) {
+            displaceExtension()
+        }
     }
 
     @Synchronized

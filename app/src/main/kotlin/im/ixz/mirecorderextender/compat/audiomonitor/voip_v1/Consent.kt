@@ -28,5 +28,12 @@ internal data class StartChecks(
 
 internal enum class PassThrough { NATIVE, CHECK }
 
-internal fun frameworkPolicy(system: Boolean, vendor: Boolean, selected: Boolean, enterprise: Boolean) =
-    if (enterprise || (system && (vendor || !selected))) PassThrough.NATIVE else PassThrough.CHECK
+internal fun frameworkPolicy(system: Boolean, vendor: Boolean?, selected: Boolean, enterprise: Boolean) =
+    if (enterprise || (system && (vendor == true || !selected))) PassThrough.NATIVE else PassThrough.CHECK
+
+internal fun privacyAgreed(region: String, ai: Boolean?, value: (String) -> String?): Boolean {
+    // 其他地区由原生对话框逐次确认，不能用国内版的历史开关代替。
+    if (region != "CN" || ai == null) return false
+    val key = if (ai) "persist.sys.voip_record_ai.privacy" else "persist.sys.voip_record.privacy"
+    return value(key) == "accept"
+}
