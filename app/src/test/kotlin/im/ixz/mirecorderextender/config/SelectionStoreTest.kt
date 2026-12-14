@@ -32,6 +32,8 @@ class SelectionStoreTest {
         assertEquals(confirmed, store.save(confirmed).getOrThrow())
         assertTrue(store.save(removed).isFailure)
         assertEquals(confirmed, store.current())
+        assertFalse(store.accept(Snapshot.EMPTY))
+        assertEquals(confirmed, store.current())
         assertTrue(store.save(removed).isFailure)
         assertEquals(confirmed, store.current())
     }
@@ -77,7 +79,57 @@ class SelectionStoreTest {
         assertTrue(reader.current().entries.isEmpty())
         assertFalse(reader.accept(confirmed))
         assertTrue(reader.current().entries.isEmpty())
-        assertTrue(reader.accept(removed.add(app)))
+        assertFalse(reader.accept(removed.add(app)))
+        assertFalse(reader.load(encodeSnapshot(removed.add(app))))
+        assertTrue(reader.current().entries.isEmpty())
+    }
+
+    @Test fun corruptedNewerRevisionRejectsLateAndEqualReplaysUntilNextRevision() {
+        val second = confirmed.copy(revision = 2)
+        val third = removed.add(app.copy(packageName = "org.example.other"))
+        val fourth = third.add(app)
+        val encoded = encodeSnapshot(third)
+        listOf(
+            encoded.replace("10123", "110123"),
+            encoded.replace("10123", "\"bad\""),
+            encoded.replace("\"token\"", "\"wrongField\""),
+        ).forEach { broken ->
+            val reader = SelectionStore()
+            assertTrue(reader.load(encodeSnapshot(confirmed)))
+            assertFalse(reader.load(broken))
+            assertTrue(reader.current().entries.isEmpty())
+            assertFalse(reader.load(encodeSnapshot(second)))
+            assertFalse(reader.load(encoded))
+            assertTrue(reader.current().entries.isEmpty())
+            assertTrue(reader.load(encodeSnapshot(fourth)))
+            assertEquals(fourth, reader.current())
+        }
+    }
+
+    @Test fun invalidTypedSnapshotAlsoRejectsEarlierRevisions() {
+        val reader = SelectionStore()
+        assertTrue(reader.accept(confirmed))
+        assertFalse(reader.accept(Snapshot(3, listOf(first.copy(token = "")))))
+        assertFalse(reader.accept(confirmed.copy(revision = 2)))
+        assertTrue(reader.current().entries.isEmpty())
+        assertTrue(reader.accept(removed.copy(revision = 4)))
+    }
+
+    @Test fun unknownRevisionRequiresFreshReaderButInitialAbsenceAllowsFirstAdd() {
+        val reader = SelectionStore()
+        assertFalse(reader.load(null))
+        assertTrue(reader.load(encodeSnapshot(confirmed)))
+        listOf(
+            null, "{", "a".repeat(200_000),
+            encodeSnapshot(removed).replace("\"revision\":2", "\"revision\":4,\"revision\":2"),
+            encodeSnapshot(removed).replace("\"revision\":2", "\"revision\":\"2\""),
+        ).forEach { value ->
+            val active = SelectionStore()
+            assertTrue(active.accept(confirmed))
+            assertFalse(active.load(value))
+            assertFalse(active.load(encodeSnapshot(removed.add(app))))
+            assertTrue(active.current().entries.isEmpty())
+        }
     }
 
     @Test fun damagedOrMissingValueCannotRestoreOldSnapshot() {
@@ -205,15 +257,15 @@ class SelectionStoreTest {
         encoded = encodeSnapshot(readded)
         listener!!.onSharedPreferenceChanged(prefs, "snapshot")
         assertEquals(readded, changes.poll(3, TimeUnit.SECONDS))
-        encoded = null
+        encoded = encodeSnapshot(readded.copy(revision = 4)).replace("10123", "110123")
         listener!!.onSharedPreferenceChanged(prefs, null)
         assertTrue(changes.poll(3, TimeUnit.SECONDS).entries.isEmpty())
-        encoded = encodeSnapshot(readded.copy(revision = 4))
+        encoded = encodeSnapshot(readded.copy(revision = 5))
         reader.refresh()
-        assertEquals(readded.copy(revision = 4), changes.poll(3, TimeUnit.SECONDS))
+        assertEquals(readded.copy(revision = 5), changes.poll(3, TimeUnit.SECONDS))
         connected = false
         reader.refresh()
-        assertEquals(Snapshot(4, emptyList()), changes.poll(3, TimeUnit.SECONDS))
+        assertEquals(Snapshot(5, emptyList()), changes.poll(3, TimeUnit.SECONDS))
         assertTrue(reader.current().entries.isEmpty())
         reader.close()
         assertTrue(reader.current().entries.isEmpty())

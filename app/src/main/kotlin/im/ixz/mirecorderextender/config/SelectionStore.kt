@@ -12,23 +12,38 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 internal const val GROUP = "selection"
 internal const val KEY = "snapshot"
+private const val MAX_LENGTH = 96 * 1024
+private const val SCHEMA = 1
 
 @Serializable
 private data class Envelope(val schema: Int, val snapshot: Snapshot)
 
-internal fun encodeSnapshot(snapshot: Snapshot): String = Json.encodeToString(Envelope(1, snapshot))
+internal fun encodeSnapshot(snapshot: Snapshot): String = Json.encodeToString(Envelope(SCHEMA, snapshot))
 
 internal fun decodeSnapshot(value: String): Snapshot {
-    require(value.length <= 96 * 1024)
+    require(value.length <= MAX_LENGTH)
     val envelope = Json.decodeFromString<Envelope>(value)
-    require(envelope.schema == 1 && envelope.snapshot.valid())
+    require(envelope.schema == SCHEMA && envelope.snapshot.valid())
     // 仅写入端生成的规范形式有效，拒绝重复 JSON 键及宽松的类型转换。
     require(encodeSnapshot(envelope.snapshot) == value)
     return envelope.snapshot
 }
+
+// 候选字段损坏时仍可识别同格式修订号。重复键、未知格式和类型转换均不可采信。
+private fun rejectedRevision(value: String): Long? = runCatching {
+    require(value.length <= MAX_LENGTH)
+    val root = Json.parseToJsonElement(value).jsonObject
+    require(root.toString() == value && root["schema"] == JsonPrimitive(SCHEMA))
+    val field = root.getValue("snapshot").jsonObject.getValue("revision").jsonPrimitive
+    field.long.also { require(field == JsonPrimitive(it) && it in 1 until Long.MAX_VALUE) }
+}.getOrNull()
 
 private fun Snapshot.frozen() = copy(entries = Collections.unmodifiableList(entries.toList()))
 
@@ -56,9 +71,11 @@ class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
 
     @Synchronized
     fun accept(next: Snapshot): Boolean {
-        if (needsRebind || next.revision < visible.revision) return false
+        if (needsRebind) return false
+        if (next.revision !in 1 until Long.MAX_VALUE) return invalidate(null)
+        if (next.revision < visible.revision) return false
         if (next.revision == visible.revision && next == visible) return false
-        if (next.revision == visible.revision || !next.valid()) return invalidate()
+        if (next.revision == visible.revision || !next.valid()) return invalidate(next.revision)
         visible = next.frozen()
         return true
     }
@@ -66,13 +83,16 @@ class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
     @Synchronized
     fun load(value: String?): Boolean {
         if (needsRebind) return false
-        val next = runCatching { decodeSnapshot(requireNotNull(value)) }.getOrNull()
-        return if (next == null) invalidate() else accept(next)
+        if (value == null) return if (visible == Snapshot.EMPTY) false else invalidate(null)
+        val next = runCatching { decodeSnapshot(value) }.getOrNull()
+        return if (next == null) invalidate(rejectedRevision(value)) else accept(next)
     }
 
-    // 清空资格时保留修订号，迟到的旧值及同轮重放均不可恢复资格。
-    private fun invalidate(): Boolean {
-        visible = Snapshot(visible.revision, emptyList())
+    // 空快照保留已拒绝的修订号。无法确认顺序时，须等宿主重建后从可信来源重新加载。
+    private fun invalidate(revision: Long?): Boolean {
+        if (revision != null && revision < visible.revision) return false
+        if (revision == null) needsRebind = true
+        visible = Snapshot(revision ?: visible.revision, emptyList())
         return false
     }
 }
