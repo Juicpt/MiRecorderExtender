@@ -27,18 +27,14 @@ class SessionGate {
             generation++
             return Decision.NATIVE
         }
-        // 服务收到状态 1 就停止，且拿不到会话号。仅在有扩展时隔离已核实结束的原生配对，
-        // 不消费记录，以防重复停止。相同键的新原生开始优先，扩展不能复用有歧义的键。
-        if (key in endedNative) {
-            if (!event.starting) return if (extension != null) Decision.IGNORE else Decision.NATIVE
-            if (!event.native) return Decision.IGNORE
-            endedNative.remove(key)
-        }
         if (event.native) {
             if (event.starting) {
                 generation++ // 同号原生开始也会使正在途中的核验失效。
                 retired -= key
-                if (nativeSessions.size < LIMIT) nativeSessions += key else uncertain = true
+                if (nativeSessions.size < LIMIT || key in nativeSessions) nativeSessions += key else uncertain = true
+            } else if (extension != null && key in endedNative) {
+                // 服务收到状态 1 就停止。复用期间先匹配上方的活动原生配对，结束后仍需隔离旧停止。
+                return Decision.IGNORE
             }
             return Decision.NATIVE
         }
@@ -50,7 +46,7 @@ class SessionGate {
             return Decision.ACCEPT
         }
         if (event.starting && eligible && extension == null && !uncertain &&
-            nativeSessions.isEmpty() && key !in retired) {
+            nativeSessions.isEmpty() && key !in retired && key !in endedNative) {
             generation++
             extension = key.copy()
             return Decision.ACCEPT
@@ -104,7 +100,7 @@ class SessionGate {
     internal fun ended(conflict: Conflict) {
         if (generation != conflict.generation) return
         // 不与可淘汰的扩展去重记录混用。无法完整保留时停止新增，不猜测旧停止何时失效。
-        if (endedNative.size + nativeSessions.size > LIMIT) uncertain = true
+        if (endedNative.size + nativeSessions.count { it !in endedNative } > LIMIT) uncertain = true
         else endedNative.addAll(nativeSessions)
         nativeSessions.clear()
         displaceExtension()

@@ -35,6 +35,39 @@ class SessionGateTest {
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
     }
 
+    @Test fun nativeReuseEndsNormallyWithoutForgettingEarlierMissingStops() {
+        gate.decide(native, false)
+        confirmEnded()
+        assertEquals(Decision.NATIVE, gate.decide(native, false))
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop, false))
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        repeat(2) { assertEquals(Decision.IGNORE, gate.decide(nativeStop, false)) }
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun deniedReuseOfRecoveredNativeKeyCannotStopAnotherNativeSession() {
+        gate.decide(native, false)
+        confirmEnded()
+        val another = native.copy(sessionId = 15)
+        assertEquals(Decision.NATIVE, gate.decide(another, false))
+        assertEquals(Decision.IGNORE, gate.decide(native.copy(native = false), false))
+        assertEquals(true, gate.wasExtension(nativeStop))
+        assertEquals(Decision.IGNORE, gate.decide(nativeStop.copy(native = false), false))
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop.copy(sessionId = 16), false))
+        assertEquals(Decision.NATIVE, gate.decide(another.copy(starting = false), false))
+    }
+
+    @Test fun repeatedRecoveryOfTheSameKeysOnlyUsesCapacityOnce() {
+        repeat(2) {
+            repeat(128) { gate.decide(native.copy(sessionId = 11 + it), false) }
+            assertEquals(Decision.NATIVE, gate.decide(native, false))
+            confirmEnded()
+        }
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        assertEquals(Decision.IGNORE, gate.decide(nativeStop, false))
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
     @Test fun nativeTakeoverRestoresNativeStopHandling() {
         gate.decide(native, false)
         confirmEnded()
