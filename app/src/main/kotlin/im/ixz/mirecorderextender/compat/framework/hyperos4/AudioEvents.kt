@@ -6,6 +6,8 @@ import im.ixz.mirecorderextender.core.EventPolicy
 import im.ixz.mirecorderextender.core.SessionGate
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.core.VoipEvent
+import im.ixz.mirecorderextender.status.HostEvidence
+import im.ixz.mirecorderextender.status.HostState
 
 internal data class FrameworkProfile(
     val device: String,
@@ -59,8 +61,13 @@ internal class AudioEvents(
     private val gate = SessionGate()
     @Volatile private var owner: Call? = null
     private var stopping = false
-    private var errors = 0
-    private var incomplete = false
+    @Volatile private var errors = 0
+    @Volatile private var incomplete = false
+
+    private val accepting get() = !incomplete && errors < 3
+
+    fun status(evidence: HostEvidence) =
+        if (accepting) evidence else HostEvidence(evidence.tag, HostState.NOT_READY)
 
     fun owns(name: String) = owner?.event?.packageName == name
 
@@ -144,7 +151,7 @@ internal class AudioEvents(
         val event = call.event
         val key = VoipEvent(0, event.packageName, event.sessionId, event.source, event.state == 3)
         if (key.starting) {
-            val eligible = !incomplete && errors < 3 && policy.allowExtension(event, ready(event.packageName))
+            val eligible = accepting && policy.allowExtension(event, ready(event.packageName))
             if (gate.decide(key, eligible) != Decision.ACCEPT) {
                 if (eligible) checkConflict(event)
                 return false

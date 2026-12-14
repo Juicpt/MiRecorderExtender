@@ -17,7 +17,8 @@ class SessionGate {
     private val nativeSessions = mutableSetOf<VoipEvent>()
     private val endedNative = mutableSetOf<VoipEvent>()
     private val retired = linkedSetOf<VoipEvent>()
-    private var uncertain = false
+    @Volatile internal var uncertain = false
+        private set
     private var generation = 0L
 
     @Synchronized

@@ -1,9 +1,15 @@
 package im.ixz.mirecorderextender.compat
 
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.ServiceObservation
+import im.ixz.mirecorderextender.core.AppIdentity
 import im.ixz.mirecorderextender.core.Decision
 import im.ixz.mirecorderextender.core.SessionGate
+import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.core.VoipEvent
+import im.ixz.mirecorderextender.hook.Readiness
+import im.ixz.mirecorderextender.status.HostEvidence
+import im.ixz.mirecorderextender.status.HostState
+import im.ixz.mirecorderextender.status.Mask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -14,6 +20,9 @@ class MonitorServiceTest {
     private val gate = SessionGate()
     private val start = VoipEvent(0, "example.chat", 41, 7, true)
     private val stop = start.copy(starting = false)
+    private val snapshot = Snapshot.EMPTY.add(AppIdentity(start.packageName, 12345, 1, "a".repeat(64)))
+    private val ready = HostEvidence(checkNotNull(Readiness.tag(snapshot)), HostState.READY, Mask(1, 0))
+    private val paused = HostEvidence(ready.tag, HostState.NOT_READY)
     private var active: String? = "example.chat"
     private val observation = ServiceObservation(gate) { active }
     private val checks = ArrayDeque<Pair<Set<Int>, (Boolean) -> Unit>>()
@@ -174,10 +183,13 @@ class MonitorServiceTest {
     }
 
     @Test fun mismatchAlonePreservesTheOriginalStopAndSuspendsNewExtensions() {
+        assertEquals(ready, observation.status(ready))
         acceptedThenMismatch()
+        assertEquals(paused, observation.status(ready))
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
         observation.destroyed(service)
         assertEquals(true, observation.accepting)
+        assertEquals(ready, observation.status(ready))
     }
 
     @Test fun acceptedSamePackageTakeoverAfterMismatchCancelsTheOriginalStop() {
@@ -196,10 +208,34 @@ class MonitorServiceTest {
     }
 
     @Test fun overflowAlonePreservesStopUntilAnAcceptedCommand() {
+        assertEquals(ready, observation.status(ready))
         acceptedThenOverflow()
+        assertEquals(paused, observation.status(ready))
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
         observation.destroyed(service)
         assertEquals(true, observation.accepting)
+        assertEquals(ready, observation.status(ready))
+    }
+
+    @Test fun nativeSessionOverflowSurvivesServiceRecreation() {
+        repeat(128) { gate.decide(start.copy(sessionId = 100 + it, native = true), false) }
+        assertEquals(ready, observation.status(ready))
+        gate.decide(start.copy(sessionId = 300, native = true), false)
+        assertEquals(paused, observation.status(ready))
+        observation.destroyed(service)
+        assertEquals(paused, observation.status(ready))
+    }
+
+    @Test fun nativeHistoryOverflowSurvivesServiceRecreation() {
+        repeat(128) { gate.decide(start.copy(sessionId = 100 + it, native = true), false) }
+        gate.ended(checkNotNull(gate.conflict(start)))
+        assertEquals(ready, observation.status(ready))
+        gate.decide(start.copy(sessionId = 300, native = true), false)
+        gate.ended(checkNotNull(gate.conflict(start)))
+        assertEquals(paused, observation.status(ready))
+        observation.destroyed(service)
+        assertEquals(paused, observation.status(ready))
+        assertEquals(Decision.IGNORE, tryStart(301))
     }
 
     @Test fun overflowKeepsTheStopWhenThePendingExtensionIsAccepted() {

@@ -97,6 +97,22 @@ class AppsScreenTest {
     }
 
     @Test
+    fun recheckDisabledUntilSavingFinishes() {
+        var retries = 0
+        val saving = mutableStateOf(true)
+        compose.setContent {
+            AppsScreen(AppsState(health = ready, saving = saving.value), {
+                if (it == AppsAction.Recheck) retries++
+            }) { true }
+        }
+        click("检查详情")
+        compose.onNodeWithText("重新检查").performScrollTo().assertIsNotEnabled()
+        compose.runOnIdle { saving.value = false }
+        click("重新检查")
+        assertEquals(1, retries)
+    }
+
+    @Test
     fun actionVisibleInDarkWithLargeFont() {
         val status = Health(Summary.SETUP, LsposedStatus.AUDIO_SCOPE, null, remedy = Remedy.AUDIO_SCOPE)
         var attempts = 0

@@ -102,7 +102,7 @@ private fun Home(state: AppsState, onAction: (AppsAction) -> Unit, openSettings:
                     fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp),
                 autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 26.sp), maxLines = 1,
             )
-            HealthCard(state.health) { onAction(AppsAction.Recheck) }
+            HealthCard(state.health, recheckEnabled = !state.saving) { onAction(AppsAction.Recheck) }
             if (!primaryUser) return@item
             val message = when (state.notice) {
                 Notice.ADDED -> R.string.saved_add

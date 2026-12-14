@@ -23,8 +23,8 @@ reject() {
 }
 
 # 等长替换字符串或属性值，保留二进制清单及真实的多 DEX 结构。
-python3 - "$debug" "$work" <<'PY'
-import pathlib, struct, sys, warnings, zipfile
+python3 - "$debug" "$work" "$tools" <<'PY'
+import pathlib, re, struct, subprocess, sys, warnings, zipfile
 work = pathlib.Path(sys.argv[2])
 with zipfile.ZipFile(sys.argv[1]) as apk:
     scope = "META-INF/xposed/scope.list"
@@ -35,7 +35,11 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
                     continue
                 out.writestr(entry, changes[entry] if entry in changes else apk.read(entry))
     manifest = apk.read("AndroidManifest.xml")
-    # 按二进制清单的资源映射定位属性，不依赖字符串池下标或 provider 排列顺序。
+    # 用 aapt2 解析节点名和组件名，再按资源映射定位本节点的属性。
+    pool = subprocess.check_output(
+        [pathlib.Path(sys.argv[3]) / "aapt2", "dump", "xmlstrings", "--file", "AndroidManifest.xml", sys.argv[1]],
+        text=True)
+    strings = {int(i): value for i, value in re.findall(r"^String #(\d+) : (.*)$", pool, re.M)}
     nodes = []
     pos = 8
     while pos < len(manifest):
@@ -51,11 +55,12 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
                 index, = struct.unpack_from("<I", manifest, attr + 4)
                 if index < len(ids):
                     attrs[ids[index]] = attr
-            nodes.append(attrs)
+            tag, = struct.unpack_from("<I", manifest, pos + header + 4)
+            nodes.append((strings[tag], attrs))
         pos += size
     label, description = 0x01010001, 0x01010020
     exported, authority, grant = 0x01010010, 0x01010018, 0x0101001b
-    application, = [node for node in nodes if label in node]
+    application, = [node for tag, node in nodes if tag == "application"]
     assert description in application, "缺少模块简介"
     bad = bytearray(manifest)
     src, dst = application[label], application[description]
@@ -66,10 +71,14 @@ with zipfile.ZipFile(sys.argv[1]) as apk:
     text = "为小米录音机的 AI 录音纪要添加更多可选应用。".encode()
     assert resources.count(text) == 1
     fixture("text", {"resources.arsc": resources.replace(text, text.replace(b"AI", b"XX"))})
-    status, = [node for node in nodes if grant in node]
+    providers = [node for tag, node in nodes if tag == "provider"]
+    def provider_name(node):
+        index, = struct.unpack_from("<I", manifest, node[0x01010003] + 16)  # android:name
+        return strings[index]
+    status, = [node for node in providers if provider_name(node) == "im.ixz.mirecorderextender.status.StatusProvider"]
     # 与另一个 provider 对调 authority，确保全局搜索仍能找到两个原值。
     a = status[authority]
-    b = next(node[authority] for node in nodes if authority in node and node != status)
+    b = next(node[authority] for node in providers if authority in node and node != status)
     bad = bytearray(manifest)
     bad[a+8:a+20], bad[b+8:b+20] = manifest[b+8:b+20], manifest[a+8:a+20]
     fixture("authority", {"AndroidManifest.xml": bad})

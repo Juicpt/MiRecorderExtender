@@ -3,6 +3,8 @@ package im.ixz.mirecorderextender.compat.audiomonitor.voip_v1
 import im.ixz.mirecorderextender.core.Decision
 import im.ixz.mirecorderextender.core.SessionGate
 import im.ixz.mirecorderextender.core.VoipEvent
+import im.ixz.mirecorderextender.status.HostEvidence
+import im.ixz.mirecorderextender.status.HostState
 import java.lang.ref.WeakReference
 
 /** 接收器和服务均由音频组件主线程串行调用。宿主只向服务转交包、状态和音源。 */
@@ -18,10 +20,14 @@ internal class ServiceObservation(private val gate: SessionGate, private val act
     private val pending = ArrayDeque<Pending>()
     private var previousService = WeakReference<Any>(null)
     private var boundService = WeakReference<Any>(null)
-    var accepting = true
+    @Volatile var accepting = true
         private set
 
     private var checking = false
+
+    // 队列失配在服务重建后恢复，原生配对溢出则持续到进程重建。
+    fun status(evidence: HostEvidence) =
+        if (accepting && !gate.uncertain) evidence else HostEvidence(evidence.tag, HostState.NOT_READY)
 
     private fun idle() = accepting && pending.isEmpty() && current.get() == null && activePackage() == ""
 

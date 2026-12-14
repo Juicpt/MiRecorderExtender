@@ -16,6 +16,9 @@ import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.core.VoipEvent
 import im.ixz.mirecorderextender.hook.Readiness
 import im.ixz.mirecorderextender.hook.sessionsAbsent
+import im.ixz.mirecorderextender.status.HostEvidence
+import im.ixz.mirecorderextender.status.HostState
+import im.ixz.mirecorderextender.status.Mask
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -27,6 +30,8 @@ import org.junit.Test
 class FrameworkAdapterTest {
     private val app = AppIdentity("example.chat", 12345, 1, "a".repeat(64))
     private val selected = Snapshot.EMPTY.add(app)
+    private val ready = HostEvidence(checkNotNull(Readiness.tag(selected)), HostState.READY, Mask(1, 0))
+    private val paused = HostEvidence(ready.tag, HostState.NOT_READY)
     private var framework = selected
     private var hits = 0
     private var failures = 0
@@ -292,7 +297,9 @@ class FrameworkAdapterTest {
 
     @Test fun missingLookupNeverConfirmsAnExtension() {
         events.broadcast({ start }) { Unit }
+        assertEquals(ready, events.status(ready))
         events.broadcast({ start }) { events.support(app.packageName) { false } }
+        assertEquals(paused, events.status(ready))
         assertEquals(0, hits)
         assertFalse(send(stop))
         assertFalse(send(start.copy(sessionId = 30)))
@@ -300,7 +307,11 @@ class FrameworkAdapterTest {
 
     @Test fun unexpectedProbeFailuresSuspendStartsButKeepStopping() {
         assertTrue(send(start))
-        repeat(6) { events.broadcast({ error("no uid") }) { Unit } }
+        repeat(6) { index ->
+            events.broadcast({ error("no uid") }) { Unit }
+            assertEquals(if (index < 2) ready else paused, events.status(ready))
+        }
+        assertEquals(3, failures)
         assertTrue(send(stop))
         assertFalse(send(start.copy(sessionId = 22)))
         assertTrue(send(start.copy(sessionId = 22), native = true))

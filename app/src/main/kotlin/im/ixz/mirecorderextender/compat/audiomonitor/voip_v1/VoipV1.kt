@@ -33,7 +33,9 @@ internal class VoipV1(
     private val enterprise = host.enterpriseActive()
     private val readiness = MonitorReadiness()
     private val settings = MonitorSettings(host, system)
-    private val status by lazy { HostObserver(HostRole.AUDIO) { selection.peek(settings) } }
+    private val status by lazy {
+        HostObserver(HostRole.AUDIO) { selection.peek(settings)?.let(commandObserver::status) }
+    }
     private val selection: MonitorSelection = MonitorSelection(
         module::getRemotePreferences, host, readiness.generation, log::warn, { status.attach(it) },
     ) { ctx, next ->

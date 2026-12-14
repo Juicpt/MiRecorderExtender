@@ -77,9 +77,7 @@ internal class FrameworkAdapter(private val module: XposedModule, private val lo
         }
         val host = matches.single { it.first == selected.adapterId }.second
         val selection = FrameworkSelection(module, loader, log)
-        val events = AudioEvents(
-            selection::ready, selection::hit, selection::failed, BinderIdentity, selection::checkEnded,
-        )
+        val events = selection.events
         val installed = group.install(listOf({
             val handle = module.hook(host.broadcast).intercept { chain ->
                 if (!group.enabled) chain.proceed()
@@ -133,7 +131,8 @@ private class FrameworkSelection(
     }
     private val reader = SelectionReader(module::getRemotePreferences, ::readFailed) { changed() }
     private val monitor = MonitorConnection(reader::current, ::probe, ::schedule, SystemClock::elapsedRealtime, log)
-    private val status by lazy { HostObserver(HostRole.FRAMEWORK, monitor::peek) }
+    val events = AudioEvents(monitor::ready, ::hit, ::failed, BinderIdentity, ::checkEnded)
+    private val status by lazy { HostObserver(HostRole.FRAMEWORK) { monitor.peek()?.let(events::status) } }
     private val firstHit = AtomicBoolean()
     private var observing: Context? = null
     private val packages = object : BroadcastReceiver() {
@@ -147,7 +146,6 @@ private class FrameworkSelection(
     }
 
     fun start() = reader.refresh()
-    fun ready(name: String) = monitor.ready(name)
 
     fun selected(name: String): Boolean {
         val entries = reader.current().entries
@@ -155,16 +153,16 @@ private class FrameworkSelection(
         return false
     }
 
-    fun checkEnded(sessions: Set<Int>, done: (Boolean) -> Unit) = schedule(0) {
+    private fun checkEnded(sessions: Set<Int>, done: (Boolean) -> Unit) = schedule(0) {
         val context = runCatching { application.invoke(null) as? Application }.getOrNull()
         done(recordingsEnded(context, sessions))
     }
 
-    fun hit() {
+    private fun hit() {
         if (firstHit.compareAndSet(false, true)) schedule(0) { log.info("系统框架首次补充 VoIP 资格，两次查询和宿主均已返回") }
     }
 
-    fun failed() = schedule(0) { log.warn("系统事件资格核验失败，保留原判") }
+    private fun failed() = schedule(0) { log.warn("系统事件资格核验失败，保留原判") }
 
     private fun schedule(wait: Long, work: () -> Unit) {
         worker.launch {

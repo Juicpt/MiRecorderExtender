@@ -20,7 +20,7 @@ import im.ixz.mirecorderextender.status.StatusClient
 class MainActivity : ComponentActivity() {
     private val packages = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            intent.data?.schemeSpecificPart?.let(model::packageChanged)
+            model.packageChanged(intent.data?.schemeSpecificPart, intent.getIntExtra(Intent.EXTRA_UID, -1))
         }
     }
 

@@ -31,7 +31,7 @@ import im.ixz.mirecorderextender.compat.recorder.RecorderIssue
 import java.util.Date
 
 @Composable
-internal fun HealthCard(health: Health, onRecheck: () -> Unit) {
+internal fun HealthCard(health: Health, recheckEnabled: Boolean, onRecheck: () -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val summary = if (health.stale) Summary.HISTORY else health.summary
@@ -84,7 +84,10 @@ internal fun HealthCard(health: Health, onRecheck: () -> Unit) {
             }
             if (expanded || warning || summary == Summary.HISTORY) {
                 InsetDivider()
-                TextButton(onClick = onRecheck, modifier = Modifier.fillMaxWidth(), enabled = summary != Summary.CHECKING) {
+                TextButton(
+                    onClick = onRecheck, modifier = Modifier.fillMaxWidth(),
+                    enabled = recheckEnabled && summary != Summary.CHECKING,
+                ) {
                     Text(stringResource(R.string.recheck))
                 }
             }

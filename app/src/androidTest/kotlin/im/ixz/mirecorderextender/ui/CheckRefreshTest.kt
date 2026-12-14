@@ -127,10 +127,44 @@ class CheckRefreshTest {
         exercise(read = { current }) {
             state.first { it.health.summary == Summary.READY }
             current = catalog.copy(rows = listOf(row.copy(identity = app.copy(firstInstallTime = 200))))
-            packageChanged(app.packageName)
+            packageChanged(app.packageName, -1)
             assertNotEquals(Summary.READY, state.value.health.summary)
             state.first { it.health.summary == Summary.INVALID_APPS }
             assertEquals(1, requests)
+        }
+    }
+
+    @Test fun sharedUidPackageInstallInvalidatesReadyButOtherUidsDoNot() {
+        val unavailable = Reply(HostEvidence(ready.evidence!!.tag, HostState.NOT_READY), null)
+        exercise(respond = { if (requests == 1) reply else reply.copy(framework = unavailable) }) {
+            state.first { it.health.summary == Summary.READY }
+            packageChanged("org.example.other", app.uid + 1)
+            assertEquals(Summary.READY, state.value.health.summary)
+            packageChanged(extra.packageName, app.uid)
+            assertEquals(Summary.CHECKING, state.value.health.summary)
+            state.first { it.health.summary == Summary.UNCONFIRMED }
+            assertEquals(2, requests)
+        }
+    }
+
+    @Test fun sharedUidPackageRemovalDiscardsPendingReport() {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<RoundResult>()
+        exercise(respond = {
+            if (entered.complete(Unit)) withContext(NonCancellable) { release.await() }
+            else reply.copy(framework = Reply(ready.evidence!!.copy(mask = Mask.EMPTY), null))
+        }) {
+            entered.await()
+            try {
+                packageChanged(extra.packageName, app.uid)
+                assertEquals(Health(), state.value.health)
+                state.first { it.health.summary == Summary.NO_COMMON }
+            } finally {
+                release.complete(reply)
+            }
+            delay(100)
+            assertEquals(Summary.NO_COMMON, state.value.health.summary)
+            assertEquals(2, requests)
         }
     }
 
@@ -236,7 +270,7 @@ class CheckRefreshTest {
             } else catalog.copy(rows = listOf(row, another))
         }) {
             entered.await()
-            packageChanged(extra.packageName)
+            packageChanged(extra.packageName, -1)
             onAction(AppsAction.Browse)
             onAction(AppsAction.Search(extra.packageName))
             release.countDown()

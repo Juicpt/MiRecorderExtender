@@ -110,9 +110,10 @@ class AppsViewModel internal constructor(
         mutable.value = state.value.copy(refreshing = false, health = Health())
     }
 
-    fun packageChanged(name: String) {
-        if (name == "com.android.soundrecorder" || name == "com.miui.audiomonitor" ||
-            connection.value.snapshot.entries.any { it.identity.packageName == name } || state.value.browsing
+    fun packageChanged(name: String?, uid: Int) {
+        // 与框架端一致。同 UID 的其他包安装或卸载也会改变候选的唯一归属。
+        if (name == "com.android.soundrecorder" || name == "com.miui.audiomonitor" || state.value.browsing ||
+            connection.value.snapshot.entries.any { it.identity.packageName == name || it.identity.uid == uid }
         ) recheck() else directoryDirty = true
     }
 
