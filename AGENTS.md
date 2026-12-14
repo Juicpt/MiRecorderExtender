@@ -12,6 +12,7 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 
 - 模块管理页采用 Kotlin 和 Jetpack Compose。原生页面沿用小米的控件。新增候选默认关闭，用户在原生列表主动开启。不得把添加候选当作授权。
 - 管理页只负责配置与状态。共享规则不引用厂商类。录音机检查、音频组件适配、系统框架适配分别维护。系统线程不做磁盘、网络、阻塞式跨进程查询或 DEX 扫描，不初始化 Compose。
+- 应用源码在 `app/src/main`，纯规则在 `app/src/main/kotlin/im/ixz/mirecorderextender/core`。`compat/recorder` 通过 `PackageManager` 读取录音机和音频组件的安装声明。结构检查通过表示可以尝试，AI 能力以宿主观测为准。
 - 复用平台能力和稳定、持续维护的开源库。引入前核查上游正式发布、维护记录、许可证、体积、传递依赖和权限。集中固定版本，优先复用已有依赖。不要自行维护已有成熟实现的副本。
 - 不绕过授权、企业策略、厂商禁用规则、音源限制或录音提示。不伪造系统事件，不写全局配置，不引入常驻服务。错误时保持原生行为，避免重复调用和影响已开始会话的停止与保存。
 
@@ -32,7 +33,18 @@ git diff --cached --check
 git diff --cached --stat
 ```
 
-首次引入 Gradle Wrapper 时，在本节补入实际运行过的构建、单元测试、静态检查和设备测试命令，注明环境要求及产物路径。未执行的命令不能写成已验证。
+构建需要 JDK 17、Android SDK Platform 37.0 和 Build Tools 36.0.0，并设置 `JAVA_HOME` 与 `ANDROID_HOME`。已使用 Corretto 17.0.21.1、AGP 9.2.1 和 Gradle Wrapper 9.4.1 运行以下命令。依赖版本集中在 `gradle/libs.versions.toml`，Wrapper 会校验 Gradle 发行包的 SHA-256。
+
+```sh
+./gradlew :app:tasks
+./gradlew :app:testDebugUnitTest --tests '*RecorderProbeTest'
+./gradlew :app:test :app:assembleDebug :app:lintDebug
+"$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk
+"$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions app/build/outputs/apk/debug/app-debug.apk
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+```
+
+本地 Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。单元测试报告为 `app/build/reports/tests/testDebugUnitTest/index.html`，Lint 报告为 `app/build/reports/lint-results-debug.html`。设备测试待实测。
 
 - 只操作用户授权的目标设备。安装、重启或改变设备状态前确认授权范围和影响。录音测试使用经同意的专用会话，不读取已有私人录音，不联系真实联系人。
 - 分别核对列表、原生开关与提示、事件启停、双方声音、保存回放、转写和纪要。缺少证据时写明待实测、失败或已知限制。不得用静态分析、构建成功或模拟测试替代实机结论。

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="com.android.soundrecorder" />
+        <package android:name="com.miui.audiomonitor" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/app_name" />
+</manifest>
