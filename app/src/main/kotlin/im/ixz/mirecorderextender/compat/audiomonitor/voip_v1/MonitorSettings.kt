@@ -36,9 +36,25 @@ internal class MonitorListSnapshot(
 
 internal class MonitorListPublication {
     private var initializing = 0
+    private var preparationAttempted = false
     private var generation = 0L
     @Volatile var snapshot: MonitorListSnapshot? = null
         private set
+
+    /** 前置条件仅做本地读取。宿主初始化及其发布回调在释放锁后执行。 */
+    fun prepareOnce(
+        eligible: () -> Boolean,
+        initialized: () -> Boolean,
+        prepare: () -> Boolean,
+    ): Boolean? {
+        synchronized(this) {
+            if (preparationAttempted || initializing != 0) return null
+            val canPrepare = runCatching { eligible() && !initialized() }.getOrDefault(false)
+            if (!canPrepare) return null
+            preparationAttempted = true
+        }
+        return runCatching(prepare).getOrDefault(false)
+    }
 
     @Synchronized
     fun invalidate(): Long {
