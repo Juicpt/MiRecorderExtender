@@ -211,7 +211,7 @@ bash scripts/check-apk.sh app/build/outputs/apk/debug/app-debug.apk
 | `actions/upload-artifact` | [v7.0.2](https://github.com/actions/upload-artifact/releases/tag/v7.0.2) | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
 | `actions/download-artifact` | [v8.0.2](https://github.com/actions/download-artifact/releases/tag/v8.0.2) | `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
 
-- [ ] 1. 写 `scripts/test-release.sh`，用本地 Git 测试仓库、一次性测试证书和模拟的 GitHub CLI 响应验证事件分类及升级顺序。断言直接推送、一次推送多个提交、普通合并、Squash 和 Rebase 更新 `master` 都触发测试版，每次推送仅使用最终提交。覆盖其他分支、仅 PR 事件、删除分支、标签删除或移动、手动运行、外部 PR、接口异常和重跑。
+- [x] 1. 写 `scripts/test-release.sh`，用本地 Git 测试仓库、一次性测试证书和模拟的 GitHub CLI 响应验证事件分类及升级顺序。断言直接推送、一次推送多个提交、普通合并、Squash 和 Rebase 更新 `master` 都触发测试版，每次推送仅使用最终提交。覆盖其他分支、仅 PR 事件、删除分支、标签删除或移动、手动运行、外部 PR、接口异常和重跑。
 
 ```sh
 bash scripts/test-release.sh
@@ -221,9 +221,11 @@ bash scripts/test-release.sh
 # 已发布的相同附件保持不变，冲突或不完整的草稿保留并报告
 ```
 
-- [ ] 2. 先运行上述测试确认缺少事件分类或工作流会失败。仅当事件为 `push`、完整引用等于 `refs/heads/master` 且分支未被删除时进入测试发布。校验事件的非零 `after` SHA 与本次检出的提交一致，固定该提交构建和打标。无须关联 PR 或分析提交标题。正式标签只走正式发布分支，自动生成的 `test-*` 标签不得再次触发发布。
-- [ ] 3. `build` 使用 Ubuntu、JDK 17、固定 SDK 组件和 Wrapper，执行任务 6 的构建与包检查。默认权限 `contents: read`，无须查询 PR。完整检出历史并核实来源、版本及目标提交。只有满足发版条件才传递本次构建的未签名包，丢失产物立即失败。禁止用 `pull_request_target` 执行来稿，不跨工作流复用外部 PR 产物。
-- [ ] 4. `sign` 只接收通过检查的 `test` 或 `stable` 构建。两者使用同一个受保护的 [GitHub Environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) `release`，仅允许 `master` 和正式标签，分支规则应允许获授权的维护者直接推送。环境 Secrets 为 `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，环境变量为 `RELEASE_CERT_SHA256`。仅签名步骤注入，私钥在临时目录解码并保证清理。先检查对齐，再用 [apksigner](https://developer.android.com/tools/apksigner) 签名和核验指纹。缺密钥、证书不符、包名错误、可调试或版本倒退一律停止，禁止退回 Debug 签名。
-- [ ] 5. 仅 `publish` 获得 `contents: write`，执行 `bash scripts/publish-release.sh <channel> <tag> <commit> <apk>`。测试标签绑定本次 `master` 推送的 `after` SHA，正式标签必须已存在。核对目标后用 [GitHub CLI](https://cli.github.com/manual/gh_release_create) 的 `--verify-tag --draft --generate-notes` 创建带附件的草稿，区分预发布与正式标志。核实远端附件摘要后用 `gh release edit` 的 `--draft=false` 自动发布，测试版同时保持 `--prerelease --latest=false`，附上该提交的兼容性记录。两渠道共用发布并发组，发布前复查版本。相同标签、提交和摘要已发布则幂等跳过，冲突、旧版本、残缺草稿或查询错误时停止，不删除、不覆盖。
-- [ ] 6. 执行 `actionlint .github/workflows/android.yml`、`bash scripts/test-release.sh`、完整 Gradle 检查和所有脚本语法检查。用同一临时证书在隔离设备验证测试版到测试版、测试版到正式版、正式版到后续测试版的覆盖升级，核实配置保留。验证错误证书、缺少密钥、错误包名、可调试包、降级均拒绝发布。测试密钥只在本机使用，无 GitHub 运行或设备证据的部分标为待验证。
-- [ ] 7. `docs/releasing.md` 记录首次配置、分支及标签保护、[密钥管理](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)、证书备份、版本递增、失败恢复和升级验证。README 说明预发布和正式下载入口、证书校验及覆盖升级条件。同步开发约定，提交 `ci: master 更新时发布同签名测试版并支持正式标签发版`。复核全部阶段和最终工作区。当前仓库未配置远端，此次计划不自动创建远端、推送或触发首发。
+- [x] 2. 先运行上述测试确认缺少事件分类或工作流会失败。仅当事件为 `push`、完整引用等于 `refs/heads/master` 且分支未被删除时进入测试发布。校验事件的非零 `after` SHA 与本次检出的提交一致，固定该提交构建和打标。无须关联 PR 或分析提交标题。正式标签只走正式发布分支，自动生成的 `test-*` 标签不得再次触发发布。
+- [x] 3. `build` 使用 Ubuntu、JDK 17、固定 SDK 组件和 Wrapper，执行任务 6 的构建与包检查。默认权限 `contents: read`，无须查询 PR。完整检出历史并核实来源、版本及目标提交。只有满足发版条件才传递本次构建的未签名包，丢失产物立即失败。禁止用 `pull_request_target` 执行来稿，不跨工作流复用外部 PR 产物。
+- [x] 4. `sign` 只接收通过检查的 `test` 或 `stable` 构建。两者使用同一个受保护的 [GitHub Environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) `release`，仅允许 `master` 和正式标签，分支规则应允许获授权的维护者直接推送。环境 Secrets 为 `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，环境变量为 `RELEASE_CERT_SHA256`。仅签名步骤注入，私钥在临时目录解码并保证清理。先检查对齐，再用 [apksigner](https://developer.android.com/tools/apksigner) 签名和核验指纹。缺密钥、证书不符、包名错误、可调试或版本倒退一律停止，禁止退回 Debug 签名。
+- [x] 5. 仅 `publish` 获得 `contents: write`，执行 `bash scripts/publish-release.sh <channel> <tag> <commit> <apk>`。测试标签绑定本次 `master` 推送的 `after` SHA，正式标签必须已存在。核对目标后用 [GitHub CLI](https://cli.github.com/manual/gh_release_create) 的 `--verify-tag --draft --generate-notes` 创建带附件的草稿，区分预发布与正式标志。核实远端附件摘要后用 `gh release edit` 的 `--draft=false` 自动发布，测试版同时保持 `--prerelease --latest=false`，附上该提交的兼容性记录。两渠道共用发布并发组，发布前复查版本。相同标签、提交和摘要已发布则幂等跳过，冲突、旧版本、残缺草稿或查询错误时停止，不删除、不覆盖。
+- [x] 6. 执行 `actionlint .github/workflows/android.yml`、`bash scripts/test-release.sh`、完整 Gradle 检查和所有脚本语法检查。用同一临时证书在隔离设备验证测试版到测试版、测试版到正式版、正式版到后续测试版的覆盖升级，核实配置保留。验证错误证书、缺少密钥、错误包名、可调试包、降级均拒绝发布。测试密钥只在本机使用，无 GitHub 运行或设备证据的部分标为待验证。
+- [x] 7. `docs/releasing.md` 记录首次配置、分支及标签保护、[密钥管理](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)、证书备份、版本递增、失败恢复和升级验证。README 说明预发布和正式下载入口、证书校验及覆盖升级条件。同步开发约定，提交 `ci: master 更新时发布同签名测试版并支持正式标签发版`。复核全部阶段和最终工作区。当前仓库未配置远端，此次计划不自动创建远端、推送或触发首发。
+
+第 7 阶段截至 `a504154`。测试版和正式版共用最高版本码，基础版本也不得回退。直接推送、PR 合并、多提交、同码冲突、过期重跑、历史查询失败和草稿期间出现新版本均有本地演练。同一临时证书的隔离模拟器实际覆盖升级、五项降级拒绝和换证拒绝结果见[兼容性记录](../../compatibility.md)。两渠道构建、隔离签名、模拟发布、脚本语法和工作流检查通过。未配置远端，GitHub 线上运行与真实发版待验证。
