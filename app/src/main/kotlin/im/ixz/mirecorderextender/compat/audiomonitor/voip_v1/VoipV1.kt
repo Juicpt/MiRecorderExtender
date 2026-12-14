@@ -41,11 +41,11 @@ internal class VoipV1(
     )
 
     private fun publishSelection(context: Context, next: Verified) {
-        settings.update(context, next, redraw = true)
+        settings.update(context, next, fromSelection = true)
         val prepared = prepareVerifiedList(
             next, selection::verified, readiness.generation, settings.publication, host.lists::initialized,
         ) {
-            settings.ensureVendor(context) {
+            settings.ensureVendor(context, next.snapshot) {
                 if (selection.verified() === next && readiness.generation.ready(next.snapshot)) {
                     settings.update(context, next)
                 }
@@ -182,7 +182,7 @@ internal class VoipV1(
         val selected = selection.current().entries.any { it.identity.packageName == pkg } ||
             (pkg in system && settings.vendorEntry(pkg) != true && context.data().hasMarker(pkg))
         if (state == 3 && selected) {
-            settings.ensureVendor(context)
+            settings.ensureVendor(context, selection.verified()?.snapshot)
             val rows = selection.verified()
             if (rows != null && pkg in rows.rows && readiness.generation.ready(rows.snapshot) &&
                 settings.vendorEntry(pkg) != null

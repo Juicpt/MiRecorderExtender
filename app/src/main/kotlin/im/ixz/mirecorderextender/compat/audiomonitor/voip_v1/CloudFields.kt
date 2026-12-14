@@ -2,6 +2,7 @@ package im.ixz.mirecorderextender.compat.audiomonitor.voip_v1
 
 import im.ixz.mirecorderextender.core.NativeEntry
 import im.ixz.mirecorderextender.core.NativeList
+import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.core.mergeNative
 import im.ixz.mirecorderextender.core.valid
 import java.lang.reflect.Modifier
@@ -21,20 +22,45 @@ internal class CloudFields(owner: Class<*>) {
     private data class Publication(val packages: Any, val original: NativeList, val merged: NativeList)
     private var last: Publication? = null
 
+    private class Incomplete(val snapshot: Snapshot, val packages: Any)
+    private var incomplete: Incomplete? = null
+
     fun initialized(): Boolean = fields.first().get(null) != null
 
-    fun vendorPackages(initialize: () -> Unit = {}): Set<String>? {
-        if (!initialized()) initialize()
-        return if (initialized()) original(readFields()).packages.toSet() else null
+    // 仅安装复核和开始事件可识别同轮自动初始化遗留的数组。原生刷新不传快照，仍严格校验。
+    fun vendorPackages(
+        snapshot: Snapshot? = null,
+        automatic: Boolean = false,
+        initialize: () -> Unit = {},
+    ): Set<String>? {
+        if (snapshot == null || incomplete?.snapshot !== snapshot) incomplete = null
+        if (!initialized()) {
+            incomplete = null
+            try {
+                initialize()
+            } finally {
+                // 宿主也可能只写入包名就抛错。只记住这一次调用留下的数组引用。
+                if (automatic && snapshot != null) {
+                    incomplete = fields.first().get(null)?.let { Incomplete(snapshot, it) }
+                }
+            }
+        }
+        if (!initialized()) return null
+        val values = readFields()
+        val original = original(values)
+        if (original == null && incomplete?.let { it.packages === values.first() } == true) return null
+        incomplete = null
+        return checkNotNull(original).packages.toSet()
     }
 
-    private fun readFields() = fields.map { checkNotNull(it.get(null)) }
+    private fun readFields() = fields.map { it.get(null) }
 
-    private fun original(values: List<Any>): NativeList {
+    private fun original(values: List<Any?>): NativeList? {
+        if (values.any { it == null }) return null
         fun arrayAt(index: Int) = (values[index] as Array<*>).map { it as String }
         fun listAt(index: Int) = (values[index] as List<*>).map { it as String }
         val current = NativeList(arrayAt(0), arrayAt(1), arrayAt(2), arrayAt(3), listAt(4), listAt(5))
-        check(current.valid())
+        if (!current.valid()) return null
         val previous = last ?: return current
         if (previous.packages !== values.first()) return current
         check(previous.merged == current)
@@ -43,7 +69,7 @@ internal class CloudFields(owner: Class<*>) {
 
     fun merge(additions: List<NativeEntry>): NativeList {
         val before = readFields()
-        val base = original(before)
+        val base = checkNotNull(original(before))
         val next = mergeNative(base, additions)
         check(next.valid())
         if (before.first() === last?.packages && next == last?.merged) return next

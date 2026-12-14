@@ -256,44 +256,101 @@ class AutoPreparationTest {
         assertEquals(Mask.EMPTY, peek()?.mask)
     }
 
-    @Test fun partialHostArraysDoNotRevokeOrRetryAndRepairedArraysCanMergeOnDemand() {
-        arm()
-        val fields = CloudFields(PartialHost::class.java)
-        PartialHost.sPakages = null
-        PartialHost.sTitleName = null
-        var nativeRefreshes = 0
-        var merges = 0
-        fun merge() {
-            merges++
-            val vendor = checkNotNull(fields.vendorPackages())
-            fields.merge(listOf(entry))
-            publication.publish(publication.invalidate(), MonitorListSnapshot(verified, listOf(row), emptySet(), vendor))
-        }
-        fun nativeRefresh() {
-            nativeRefreshes++
-            runCatching { merge() }.onFailure { generation.revoke() }
-        }
+    private val fields = CloudFields(PartialHost::class.java)
+    private var merges = 0
+    private var nativeRefreshes = 0
 
+    private fun merge(vendor: Set<String>) {
+        merges++
+        fields.merge(listOf(entry))
+        publication.publish(publication.invalidate(), MonitorListSnapshot(current, listOf(row), emptySet(), vendor))
+    }
+
+    private fun nativeRefresh() {
+        nativeRefreshes++
+        runCatching { merge(checkNotNull(fields.vendorPackages())) }.onFailure { generation.revoke() }
+    }
+
+    private fun partialPreparation() {
+        arm()
+        PartialHost.reset()
+        var automaticMerges = 0
+        fun automaticMerge() {
+            automaticMerges++
+            merge(checkNotNull(fields.vendorPackages()))
+        }
         assertEquals(false, runPreparation {
-            fields.vendorPackages {
-                publication.invokeAutomatic(::merge) {
+            fields.vendorPackages(selection, automatic = true) {
+                publication.invokeAutomatic(::automaticMerge) {
                     publication.initialize({ PartialHost.sPakages = arrayOf("vendor.app") }, ::nativeRefresh)
                 }
             }
         })
         assertEquals(0, nativeRefreshes)
-        assertEquals(1, merges)
+        assertEquals(1, automaticMerges)
         assertEquals(HostState.LIST_UNKNOWN, peek()?.state)
         assertEquals(Mask.EMPTY, peek()?.mask)
-        assertNull(runPreparation())
-        assertEquals(1, calls)
+    }
 
+    @Test fun repeatedHandshakeBeforeHostRepairRetainsCredentialsAndUnknownList() {
+        partialPreparation()
+        assertTrue(generation.arm(selection))
+        current = verified.copy()
+        runCatching {
+            publication.invalidate()
+            fields.vendorPackages(current.snapshot)?.let(::merge)
+            runPreparation()
+        }.onFailure { generation.revoke() }
+        assertEquals(HostState.LIST_UNKNOWN, peek()?.state)
+        assertEquals(Mask.EMPTY, peek()?.mask)
+        assertEquals(1, calls)
+        assertEquals(0, merges)
+        assertNull(readForStart())
+        assertEquals(HostState.LIST_UNKNOWN, peek()?.state)
         PartialHost.sTitleName = arrayOf("会议")
-        assertEquals(setOf("vendor.app"), fields.vendorPackages { error("不重复初始化") })
-        publication.recoverOnDemand(::merge)
+        assertEquals(setOf("vendor.app"), readForStart())
+        assertSame(current, publication.snapshot?.verified)
         assertEquals(Mask(1, 0), peek()?.mask)
-        publication.recoverOnDemand(::merge)
-        assertEquals(2, merges)
+    }
+
+    private fun readForStart(): Set<String>? = runCatching {
+        val vendor = fields.vendorPackages(current.snapshot) { error("不重复初始化") }
+        if (vendor != null) publication.recoverOnDemand { merge(vendor) }
+        vendor
+    }.onFailure { generation.revoke() }.getOrNull()
+
+    @Test fun firstStartBeforeRepairRejectsExtensionAndLeavesRecoveryForNextStart() {
+        partialPreparation()
+        assertNull(readForStart())
+        assertEquals(HostState.LIST_UNKNOWN, peek()?.state)
+        assertEquals(Mask.EMPTY, peek()?.mask)
+        assertEquals(0, merges)
+        PartialHost.sTitleName = arrayOf("会议")
+        assertEquals(setOf("vendor.app"), readForStart())
+        assertEquals(Mask(1, 0), peek()?.mask)
+        assertEquals(setOf("vendor.app"), readForStart())
+        assertEquals(1, merges)
+        assertEquals(1, calls)
+    }
+
+    @Test fun independentNativeRefreshAfterPartialPreparationStillRevokes() {
+        partialPreparation()
+        publication.initialize({ Unit }, ::nativeRefresh)
+        assertEquals(1, nativeRefreshes)
+        assertEquals(HostState.NOT_READY, peek()?.state)
+    }
+
+    @Test fun differentSelectionCannotReuseIncompleteList() {
+        partialPreparation()
+        val replacement = selection.copy()
+        assertTrue(runCatching { fields.vendorPackages(replacement) }.isFailure)
+    }
+
+    @Test fun unrelatedDamagedArrayAfterPartialPreparationStillRevokes() {
+        partialPreparation()
+        PartialHost.sPakages = arrayOf("other.app")
+        assertNull(readForStart())
+        assertEquals(HostState.NOT_READY, peek()?.state)
     }
 
     @Test fun automaticMergeCannotHideNestedNativeFailureOrRestoreRevokedCredentials() {
@@ -341,5 +398,14 @@ class AutoPreparationTest {
         @JvmField var KAY_VOIP_APPS = arrayOf("vendor")
         @JvmField var sVoipPkgList = mutableListOf("vendor.app")
         @JvmField var sAvtivityList = mutableListOf("Call")
+
+        fun reset() {
+            sPakages = null
+            sTitleName = null
+            sTitleName_en = arrayOf("Meet")
+            KAY_VOIP_APPS = arrayOf("vendor")
+            sVoipPkgList = mutableListOf("vendor.app")
+            sAvtivityList = mutableListOf("Call")
+        }
     }
 }

@@ -128,7 +128,7 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
     fun vendorEntry(pkg: String): Boolean? = vendor?.contains(pkg)
 
     // 仅在主线程自动准备或接收真实开始事件时调用。Provider 和首页检查不直接初始化。
-    fun ensureVendor(context: Context, automaticMerge: (() -> Unit)? = null) {
+    fun ensureVendor(context: Context, snapshot: Snapshot?, automaticMerge: (() -> Unit)? = null) {
         if (automaticMerge != null) {
             // 准备失败时仍保留握手，事件准入与开关回调不能沿用上一次合并的行。
             published = null
@@ -136,7 +136,7 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
         }
         if (vendor == null || !host.lists.initialized()) {
             publication.invalidate()
-            vendor = host.lists.vendorPackages {
+            vendor = host.lists.vendorPackages(snapshot, automatic = automaticMerge != null) {
                 val application = context.applicationContext
                 fun initialize() { host.initialize.invoke(null, application) }
                 if (automaticMerge == null) initialize() else publication.invokeAutomatic(automaticMerge, ::initialize)
@@ -145,11 +145,15 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
     }
 
     /** 主线程在安装复核、原生页面或云配置更新后合并。冷启动时宿主可能还没有初始化任何数组。 */
-    fun update(context: Context, verified: Verified?, redraw: Boolean = false) {
+    fun update(context: Context, verified: Verified?, fromSelection: Boolean = false) {
         val update = publication.invalidate()
         check(Looper.myLooper() == Looper.getMainLooper())
-        vendor = host.lists.vendorPackages()
-        val currentVendor = vendor ?: return
+        vendor = host.lists.vendorPackages(if (fromSelection) verified?.snapshot else null)
+        val currentVendor = vendor ?: run {
+            published = null
+            displayed = null
+            return
+        }
         val installed = verified?.extensions(system, currentVendor) { it.present(context.packageManager) }.orEmpty()
         if (verified != null) reconcile(context.data(), verified.snapshot, installed, currentVendor)
         val merged = host.lists.merge(installed.values.map { it.entry })
@@ -165,7 +169,7 @@ internal class MonitorSettings(private val host: VoipContracts, private val syst
             }
         }
         val fragment = page.get()
-        if (redraw && fragment != null && host.resumed.invoke(fragment) == true) host.refresh.invoke(fragment)
+        if (fromSelection && fragment != null && host.resumed.invoke(fragment) == true) host.refresh.invoke(fragment)
     }
 
     fun opened(fragment: Any) {
