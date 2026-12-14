@@ -109,6 +109,21 @@ class StatusProviderTest {
         }
     }
 
+    @Test fun remainingBudgetRetainsOnlyTimelyReplies() = runBlocking {
+        val now = SystemClock.elapsedRealtime()
+        assertEquals(Failure.ABSENT, StatusClient.check(snapshot, now) { error("已过期") }.audio.failure)
+        var late = report
+        val result = withTimeout(1500) {
+            StatusClient.check(snapshot, SystemClock.elapsedRealtime() + 500) { id ->
+                late = report.copy(id = id)
+                StatusClient.receive(HostRole.AUDIO, late.copy(role = HostRole.AUDIO))
+            }
+        }
+        assertEquals(evidence, result.audio.evidence)
+        assertEquals(Failure.ABSENT, result.framework.failure)
+        assertFalse(StatusClient.receive(HostRole.FRAMEWORK, late))
+    }
+
     @Test fun notificationFailureKeepsConfirmedEvidence() = runBlocking {
         val result = StatusClient.check(snapshot) { request ->
             StatusClient.receive(HostRole.FRAMEWORK, report.copy(id = request))

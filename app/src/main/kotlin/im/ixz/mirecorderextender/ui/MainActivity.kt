@@ -1,5 +1,9 @@
 package im.ixz.mirecorderextender.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -10,8 +14,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import im.ixz.mirecorderextender.config.XposedConnection
+import im.ixz.mirecorderextender.status.StatusClient
 
 class MainActivity : ComponentActivity() {
+    private val packages = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            intent.data?.schemeSpecificPart?.let(model::packageChanged)
+        }
+    }
+
     private val model by viewModels<AppsViewModel> {
         val app = application
         viewModelFactory {
@@ -20,6 +31,9 @@ class MainActivity : ComponentActivity() {
                     XposedConnection.state,
                     read = { AppCatalog.read(app) },
                     verify = { AppCatalog.verify(app, it) },
+                    refreshConnection = XposedConnection::refreshAndRead,
+                    inspectTargets = XposedConnection::inspectTargets,
+                    diagnose = { snapshot, deadline -> StatusClient.check(app, snapshot, deadline) },
                     save = XposedConnection::save,
                 )
             }
@@ -37,7 +51,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        XposedConnection.refresh()
-        model.refresh()
+        registerReceiver(packages, IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }, RECEIVER_NOT_EXPORTED)
+        model.resume()
+    }
+
+    override fun onPause() {
+        model.pause()
+        unregisterReceiver(packages)
+        super.onPause()
     }
 }

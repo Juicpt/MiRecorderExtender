@@ -16,7 +16,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val TIMEOUT_MS = 3_000L
+internal const val TIMEOUT_MS = 3_000L
 
 internal enum class Failure { ABSENT, ERROR, BUILD_MISMATCH, CONFIG_MISMATCH }
 
@@ -36,6 +36,7 @@ internal class StatusRound(
     private val expected: ReadinessTag,
     private val count: Int,
     private val started: Long,
+    private val deadline: Long = started + TIMEOUT_MS,
     private val now: () -> Long,
 ) {
     private val replies = mutableMapOf<HostRole, Reply>()
@@ -43,7 +44,7 @@ internal class StatusRound(
         private set
 
     fun accept(caller: HostRole, report: StatusReport): Boolean {
-        if (closed || report.id != id || report.role != caller || now() - started !in 0 until TIMEOUT_MS) return false
+        if (closed || report.id != id || report.role != caller || now() !in started until deadline) return false
         val evidence = report.evidence
         val tag = evidence.tag
         val failure = when {
@@ -72,32 +73,36 @@ internal class StatusRound(
 }
 
 internal object StatusClient {
-    private class Pending(val owner: Job?) {
+    private class Pending(val owner: Job?, deadlineMillis: Long) {
         val started = SystemClock.elapsedRealtime()
+        val deadline = minOf(deadlineMillis, started + TIMEOUT_MS)
         val finished = CompletableDeferred<Unit>()
         var round: StatusRound? = null
         var missing = Failure.ABSENT
 
         // cancel() 返回时，等待协程可能还没有被调度到 finally。
         fun open() = owner?.isActive != false && !finished.isCompleted &&
-            SystemClock.elapsedRealtime() - started < TIMEOUT_MS
+            SystemClock.elapsedRealtime() < deadline
     }
 
     private val worker = CoroutineScope(Dispatchers.IO.limitedParallelism(2))
     private val random by lazy { SecureRandom() }
     private var active: Pending? = null
 
-    suspend fun check(context: Context, snapshot: Snapshot): RoundResult {
+    suspend fun check(context: Context, snapshot: Snapshot, deadlineMillis: Long = Long.MAX_VALUE): RoundResult {
         val application = context.applicationContext
-        return check(snapshot) { id ->
+        return check(snapshot, deadlineMillis) { id ->
             application.contentResolver.notifyChange(Uri.parse("${StatusWire.PARENT}/$id"), null, 0)
         }
     }
 
     // 发送任务独立于等待方。取消或超时不等待阻塞中的 notifyChange，迟到回调无法覆盖新请求。
-    internal suspend fun check(snapshot: Snapshot, notify: (String) -> Unit): RoundResult {
+    internal suspend fun check(
+        snapshot: Snapshot, deadlineMillis: Long = Long.MAX_VALUE, notify: (String) -> Unit,
+    ): RoundResult {
         currentCoroutineContext().ensureActive()
-        val pending = Pending(currentCoroutineContext()[Job])
+        val pending = Pending(currentCoroutineContext()[Job], deadlineMillis)
+        if (!pending.open()) return RoundResult(Reply(null, Failure.ABSENT), Reply(null, Failure.ABSENT))
         val previous = synchronized(this) { active.also { active = pending } }
         previous?.finished?.complete(Unit)
         val send = worker.launch {
@@ -106,7 +111,9 @@ internal object StatusClient {
                 val tag = checkNotNull(Readiness.tag(snapshot))
                 synchronized(this@StatusClient) {
                     if (active !== pending || !pending.open()) return@launch
-                    pending.round = StatusRound(id, tag, snapshot.entries.size, pending.started, SystemClock::elapsedRealtime)
+                    pending.round = StatusRound(
+                        id, tag, snapshot.entries.size, pending.started, pending.deadline, SystemClock::elapsedRealtime,
+                    )
                 }
                 notify(id)
             }.onFailure {
@@ -117,7 +124,7 @@ internal object StatusClient {
             }
         }
         try {
-            val remaining = TIMEOUT_MS - (SystemClock.elapsedRealtime() - pending.started)
+            val remaining = pending.deadline - SystemClock.elapsedRealtime()
             withTimeoutOrNull(remaining) { pending.finished.await() }
             currentCoroutineContext().ensureActive()
             synchronized(this) {

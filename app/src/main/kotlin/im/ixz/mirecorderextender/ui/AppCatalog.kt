@@ -4,10 +4,13 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Process
 import android.os.UserHandle
 import android.provider.Settings
+import im.ixz.mirecorderextender.compat.framework.hyperos4.FrameworkProfile
 import im.ixz.mirecorderextender.compat.recorder.RecorderFacts
+import im.ixz.mirecorderextender.compat.recorder.RecorderIssue
 import im.ixz.mirecorderextender.compat.recorder.RecorderProbe
 import im.ixz.mirecorderextender.config.installedIdentity
 import im.ixz.mirecorderextender.core.AppIdentity
@@ -16,9 +19,9 @@ import im.ixz.mirecorderextender.core.Check
 import im.ixz.mirecorderextender.core.Snapshot
 import java.text.Collator
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 data class AppRow(
     val label: String,
@@ -44,6 +47,8 @@ data class Catalog(
     val nativeVisible: Boolean = false,
     val structure: Check? = null,
     val ai: Check? = null,
+    val recorderIssue: RecorderIssue? = RecorderIssue.UNKNOWN,
+    val knownBuild: Boolean? = null,
 ) {
     private val byPackage = rows.associateBy { it.packageName }
 
@@ -73,21 +78,28 @@ object AppCatalog {
     }
 
     // 只读厂商当前配置。空值、不可见或无法识别时，地区预置名单只能由原生组件核实。
-    internal fun nativePackages(value: String?): Set<String>? = runCatching {
-        Json.parseToJsonElement(value ?: return null).jsonArray.mapNotNull { element ->
-            val item = element.jsonObject
-            val keys = listOf("PkgName", "TitleName", "TitleName_en", "KAY_VOIP_APPS", "AvtivityList")
-            if (!item.keys.containsAll(keys)) return@mapNotNull null
-            item.getValue("PkgName").jsonPrimitive.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
-        }.toSet().ifEmpty { null }
-    }.getOrNull()
+    internal data class NativeList(val known: Set<String>, val complete: Boolean)
 
-    private fun nativePackages(context: Context) = nativePackages(
+    internal fun nativeList(value: String?): NativeList {
+        val rows = runCatching { Json.parseToJsonElement(value.orEmpty()).jsonArray }.getOrNull()
+            ?: return NativeList(emptySet(), false)
+        val keys = listOf("PkgName", "TitleName", "TitleName_en", "KAY_VOIP_APPS", "AvtivityList")
+        val names = rows.mapNotNull { element ->
+            val item = element as? JsonObject ?: return@mapNotNull null
+            if (!item.keys.containsAll(keys)) return@mapNotNull null
+            (item["PkgName"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        }
+        return NativeList(names.toSet(), names.isNotEmpty() && names.size == rows.size)
+    }
+
+    internal fun nativePackages(value: String?) = nativeList(value).takeIf { it.complete }?.known
+
+    private fun nativeList(context: Context) = nativeList(
         runCatching { Settings.Global.getString(context.contentResolver, "voiprecord") }.getOrNull(),
     )
 
     fun verify(context: Context, identity: AppIdentity): Boolean =
-        identity.packageName !in nativePackages(context).orEmpty() &&
+        identity.packageName !in nativeList(context).known &&
             installedIdentity(context.packageManager, identity.packageName) == identity
 
     fun read(context: Context): Catalog {
@@ -95,7 +107,7 @@ object AppCatalog {
             return Catalog(emptyList(), primaryUser = false, visible = false)
         }
         val facts = runCatching { RecorderProbe.inspect(context) }.getOrDefault(RecorderFacts(null))
-        val native = nativePackages(context)
+        val native = nativeList(context)
         val packages = context.packageManager
         val apps = runCatching {
             check(context.checkSelfPermission(Manifest.permission.QUERY_ALL_PACKAGES) == PackageManager.PERMISSION_GRANTED)
@@ -111,7 +123,7 @@ object AppCatalog {
                     installed = app.flags and ApplicationInfo.FLAG_INSTALLED != 0,
                     enabled = app.enabled,
                     system = app.flags and systemFlags != 0,
-                    native = name in native.orEmpty(),
+                    native = name in native.known,
                 )
                 if (row.system) row else row.copy(
                     label = runCatching { app.loadLabel(packages).toString().trim().ifEmpty { name } }
@@ -123,7 +135,9 @@ object AppCatalog {
         return Catalog(
             rows = apps.orEmpty(),
             visible = apps != null,
-            nativeVisible = native != null,
+            nativeVisible = native.complete,
+            recorderIssue = RecorderProbe.issue(facts),
+            knownBuild = FrameworkProfile.knownBuild(Build.DEVICE, Build.VERSION.INCREMENTAL, Build.VERSION.SDK_INT),
             structure = RecorderProbe.checkStructure(facts),
             ai = RecorderProbe.check(facts),
         )

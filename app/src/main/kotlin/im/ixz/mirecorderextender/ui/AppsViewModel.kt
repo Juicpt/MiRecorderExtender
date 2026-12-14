@@ -1,18 +1,29 @@
 package im.ixz.mirecorderextender.ui
 
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import im.ixz.mirecorderextender.config.ConnectionState
 import im.ixz.mirecorderextender.core.AppIdentity
 import im.ixz.mirecorderextender.core.Candidate
 import im.ixz.mirecorderextender.core.Snapshot
+import im.ixz.mirecorderextender.status.Failure
+import im.ixz.mirecorderextender.status.Reply
+import im.ixz.mirecorderextender.status.RoundResult
+import im.ixz.mirecorderextender.status.TIMEOUT_MS
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface AppsAction {
     data object Browse : AppsAction
@@ -36,6 +47,7 @@ data class AppsState(
     val edit: Edit? = null,
     val saving: Boolean = false,
     val notice: Notice? = null,
+    val health: Health = Health(),
 ) {
     val writable get() = connection.connected && connection.writable && !connection.needsRebind &&
         catalog?.primaryUser == true && !saving
@@ -49,34 +61,125 @@ data class AppsState(
     }
 }
 
-class AppsViewModel(
-    connection: StateFlow<ConnectionState>,
+class AppsViewModel internal constructor(
+    private val connection: StateFlow<ConnectionState>,
     private val read: () -> Catalog,
     private val verify: (AppIdentity) -> Boolean,
+    private val refreshConnection: suspend () -> ConnectionState = { connection.value },
+    private val inspectTargets: suspend (ConnectionState) -> ConnectionState = { it },
+    private val diagnose: suspend (Snapshot, Long) -> RoundResult = { _, _ -> error("未连接状态服务") },
+    private val now: () -> Long = SystemClock::elapsedRealtime,
+    private val waitExpiry: suspend (Long) -> Unit = { delay(it) },
     private val save: suspend (Snapshot) -> Result<Snapshot>,
 ) : ViewModel() {
     private val mutable = MutableStateFlow(AppsState(connection = connection.value))
     val state: StateFlow<AppsState> = mutable.asStateFlow()
     private var refreshJob: Job? = null
 
+    private var foreground = false
+    private var nextRequestAt = 0L
+    private var directoryDirty = false
+
     init {
         viewModelScope.launch {
             connection.collect { current ->
                 val old = state.value
-                val invalidate = !current.writable || current.snapshot != old.connection.snapshot
-                mutable.value = old.copy(connection = current, edit = old.edit.takeUnless { invalidate })
+                if (current == old.connection) return@collect
+                val invalidate = !current.writable || current.snapshot != old.connection.snapshot ||
+                    current.generation != old.connection.generation
+                mutable.value = old.copy(
+                    connection = current, edit = old.edit.takeUnless { invalidate }, health = Health(),
+                )
+                recheck()
             }
         }
     }
 
-    fun refresh() {
+    fun resume() {
+        if (foreground) return
+        foreground = true
+        recheck()
+    }
+
+    fun pause() {
+        foreground = false
         refreshJob?.cancel()
-        // 刷新开始即撤销过期的添加确认。移除只依赖已保存的候选和本轮标识。
+        mutable.value = state.value.copy(refreshing = false, health = Health())
+    }
+
+    fun packageChanged(name: String) {
+        if (name == "com.android.soundrecorder" || name == "com.miui.audiomonitor" ||
+            connection.value.snapshot.entries.any { it.identity.packageName == name } || state.value.browsing
+        ) recheck() else directoryDirty = true
+    }
+
+    fun refresh() = if (foreground) recheck() else resume()
+
+    fun recheck() {
+        if (!foreground) return
+        refreshJob?.cancel()
+        directoryDirty = false
         val old = state.value
-        mutable.value = old.copy(refreshing = true, edit = old.edit?.takeIf { it.remove != null })
+        mutable.value = old.copy(refreshing = true, health = Health(), edit = old.edit?.takeIf { it.remove != null })
         refreshJob = viewModelScope.launch {
-            val catalog = withContext(Dispatchers.IO) { read() }
+            val deadline = now() + TIMEOUT_MS
+            val (current, catalog) = readLocal(deadline)
+            if (current != null && current != connection.value) return@launch
+            val health = if (current == null) {
+                HealthCheck.connectionUnavailable(catalog)
+            } else {
+                val local = HealthCheck.evaluate(current, catalog, null)
+                if (local.summary == Summary.CHECKING) {
+                    mutable.value = state.value.copy(health = local)
+                    checkHosts(current, catalog, deadline)
+                } else local
+            }
+            currentCoroutineContext().ensureActive()
+            if (current != null && current != connection.value) return@launch
+            val completed = health.copy(checkedAtMillis = System.currentTimeMillis())
+            mutable.value = state.value.copy(health = completed)
+            if (health.summary == Summary.READY) {
+                waitExpiry(60_001L)
+                currentCoroutineContext().ensureActive()
+                mutable.value = state.value.copy(health = completed.copy(
+                    summary = Summary.HISTORY, stale = true, remedy = Remedy.RECHECK,
+                ))
+            }
+        }
+    }
+
+    // Binder 或包管理器调用可能不响应取消。独立执行，超时后只放弃等待，不让旧任务发布结果。
+    private suspend fun readLocal(deadline: Long): Pair<ConnectionState?, Catalog> {
+        val service = viewModelScope.async(Dispatchers.IO) { runCatching { refreshConnection() }.getOrNull() }
+        val directory = viewModelScope.async(Dispatchers.IO) { runCatching { read() }.getOrNull() }
+        try {
+            val catalog = directory.before(deadline) ?: Catalog(emptyList(), visible = false)
             mutable.value = state.value.copy(catalog = catalog, refreshing = false)
+            return service.before(deadline) to catalog
+        } finally {
+            directory.cancel()
+            service.cancel()
+        }
+    }
+
+    private suspend fun <T> Deferred<T>.before(deadline: Long): T? =
+        if (isCompleted) await() else withTimeoutOrNull(deadline - now()) { await() }
+
+    private suspend fun checkHosts(current: ConnectionState, catalog: Catalog, deadline: Long): Health {
+        val targets = viewModelScope.async(Dispatchers.IO) { runCatching { inspectTargets(current) }.getOrNull() }
+        try {
+            // 两个观察者会在 250 ms 内忽略第二次通知。只延后最新一轮，替换时立即取消旧轮。
+            delay(nextRequestAt - now())
+            nextRequestAt = now() + 300L
+            val reports = runCatching { diagnose(current.snapshot, deadline) }.getOrElse {
+                val error = Reply(null, Failure.ERROR)
+                RoundResult(error, error)
+            }
+            currentCoroutineContext().ensureActive()
+            val inspected = targets.before(minOf(deadline, now() + 100)) ?: current
+            return HealthCheck.evaluate(inspected, catalog, reports)
+        } finally {
+            targets.cancel()
         }
     }
 
@@ -86,7 +189,7 @@ class AppsViewModel(
         when (action) {
             AppsAction.Browse -> {
                 mutable.value = old.copy(browsing = true)
-                refresh()
+                if (directoryDirty || !old.refreshing && old.catalog?.visible != true) recheck()
             }
             is AppsAction.Search -> mutable.value = old.copy(query = action.query)
             is AppsAction.Add -> if (old.writable && !old.full && action.row.identity != null &&
@@ -125,7 +228,7 @@ class AppsViewModel(
             }
             // 列表始终来自连接层确认过的快照，不把本地拟提交值回填到界面。
             mutable.value = state.value.copy(saving = false, notice = result)
-            if (result == Notice.CHANGED) refresh()
+            if (result == Notice.CHANGED) recheck()
         }
     }
 }

@@ -70,6 +70,16 @@ class StatusRoundTest {
         assertFalse(next.accept(AUDIO, audio.copy(id = next.id)))
     }
 
+    @Test fun localRefreshConsumesMostOfTheBudget() {
+        val request = StatusRound(framework.id, tag, 1, now, now + 20) { now }
+        now += 19
+        assertTrue(request.accept(AUDIO, audio))
+        now++
+        assertFalse(request.accept(FRAMEWORK, framework))
+        assertEquals(evidence, request.result().audio.evidence)
+        assertEquals(Failure.ABSENT, request.result().framework.failure)
+    }
+
     @Test fun wrongBuildOrDigest() {
         for ((other, failure) in listOf(
             tag.copy(build = "release/1/" + "1".repeat(64)) to Failure.BUILD_MISMATCH,

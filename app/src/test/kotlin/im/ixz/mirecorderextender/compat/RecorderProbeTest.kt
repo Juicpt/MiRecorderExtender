@@ -3,6 +3,7 @@ package im.ixz.mirecorderextender.compat
 import im.ixz.mirecorderextender.compat.recorder.AiCapability
 import im.ixz.mirecorderextender.compat.recorder.RecorderComponent
 import im.ixz.mirecorderextender.compat.recorder.RecorderFacts
+import im.ixz.mirecorderextender.compat.recorder.RecorderIssue
 import im.ixz.mirecorderextender.compat.recorder.RecorderProbe
 import im.ixz.mirecorderextender.core.Check
 import im.ixz.mirecorderextender.core.selectUnique
@@ -14,6 +15,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecorderProbeTest {
+    @Test fun missingRecorder() = assertEquals(RecorderIssue.MISSING, RecorderProbe.issue(RecorderFacts(false)))
+
+    @Test fun disabledRecorder() =
+        assertEquals(RecorderIssue.DISABLED, RecorderProbe.issue(known.copy(recorderEnabled = false)))
+
+    @Test fun unrecognisedVersionStillPasses() = assertNull(RecorderProbe.issue(known.copy(version = "future")))
+
+    @Test fun missingEntry() = assertEquals(RecorderIssue.ENTRY, RecorderProbe.issue(known.copy(settingsEntry = null)))
+
     @Test
     fun versionIsDiagnosticOnly() {
         val expected = RecorderProbe.check(known)

@@ -207,6 +207,18 @@ class SelectionStoreTest {
         assertEquals(confirmed, reader.current())
     }
 
+    @Test fun eachBindInvalidatesEvidenceEvenWithIdenticalConfiguration() {
+        val controller = ConnectionController()
+        val binding = Binding().apply { cache = encodeSnapshot(confirmed) }
+        controller.bind(binding)
+        val first = controller.state.value
+        controller.refresh()
+        assertEquals(first, controller.state.value)
+        controller.bind(binding)
+        assertNotEquals(first.generation, controller.state.value.generation)
+        assertEquals(confirmed, controller.state.value.snapshot)
+    }
+
     @Test fun disconnectedOrIncapableServiceCannotWrite() {
         val controller = ConnectionController()
         assertTrue(controller.save(confirmed).isFailure)

@@ -80,6 +80,14 @@ class AppCatalogTest {
         assertEquals(false, state.copy(connection = state.connection.copy(snapshot = reduced)).full)
     }
 
+    @Test fun mixedVendorRows() {
+        val valid = """{"PkgName":"org.example.native","TitleName":"会议","TitleName_en":"Meeting","KAY_VOIP_APPS":"key","AvtivityList":""}"""
+        val mixed = """[{"PkgName":"org.example.missing"},$valid]"""
+        assertNull(AppCatalog.nativePackages(mixed))
+        assertEquals(setOf("org.example.native"), AppCatalog.nativeList(mixed).known)
+        assertNull(AppCatalog.nativePackages("[$valid,null]"))
+    }
+
     @Test
     fun unknownNativeConfigIsDifferentFromConfirmedMembership() {
         val entry = """{"PkgName":"org.example.native","TitleName":"会议","TitleName_en":"Meeting","KAY_VOIP_APPS":"key","AvtivityList":""}"""

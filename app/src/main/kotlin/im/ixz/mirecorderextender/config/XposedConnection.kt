@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.Process
 import android.os.UserHandle
 import im.ixz.mirecorderextender.core.Snapshot
+import io.github.libxposed.service.HookedTarget
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
 import java.util.Collections
@@ -26,6 +27,9 @@ data class ConnectionState(
     val writable: Boolean = false,
     val needsRebind: Boolean = false,
     val snapshot: Snapshot = Snapshot.EMPTY,
+    val generation: Long = 0,
+    val frameworkOutdated: Boolean = false,
+    val audioOutdated: Boolean = false,
 )
 
 internal interface SelectionBinding {
@@ -61,12 +65,16 @@ private class ServiceBinding(private val service: XposedService) : SelectionBind
 internal class ConnectionController {
     private val mutableState = MutableStateFlow(ConnectionState())
     val state = mutableState.asStateFlow()
-    private var binding: SelectionBinding? = null
+    var binding: SelectionBinding? = null
+        private set
+    private var generation = 0L
     private var writer: SelectionStore? = null
     private val rejected = Collections.newSetFromMap(WeakHashMap<Any, Boolean>())
 
     fun bind(next: SelectionBinding) {
         binding = next
+        // 在任何可能阻塞的服务调用前撤销旧检查，保留已确认配置。
+        mutableState.value = ConnectionState(snapshot = state.value.snapshot, generation = ++generation)
         refresh()
     }
 
@@ -74,7 +82,7 @@ internal class ConnectionController {
         if (binding?.id !== id) return
         binding = null
         writer = null
-        mutableState.value = ConnectionState(snapshot = state.value.snapshot)
+        mutableState.value = ConnectionState(snapshot = state.value.snapshot, generation = ++generation)
     }
 
     fun refresh() {
@@ -82,7 +90,7 @@ internal class ConnectionController {
         writer = null
         val confirmed = state.value.snapshot
         val status = runCatching { active.status() }.getOrDefault(ConnectionState())
-            .copy(snapshot = confirmed, needsRebind = active.id in rejected)
+            .copy(snapshot = confirmed, needsRebind = active.id in rejected, generation = generation)
         if (!status.connected || !status.remote || status.apiVersion < 102 || status.needsRebind) {
             mutableState.value = status
             return
@@ -131,8 +139,26 @@ object XposedConnection {
         })
     }
 
-    fun refresh() {
-        worker.launch { controller.refresh() }
+    suspend fun refreshAndRead(): ConnectionState = withContext(dispatcher) {
+        controller.refresh()
+        controller.state.value
+    }
+
+    // 仅供前台检查补充旧代码证据，查询不占用配置队列，也不改变连接状态。
+    internal suspend fun inspectTargets(current: ConnectionState): ConnectionState {
+        val service = withContext(dispatcher) {
+            if (controller.state.value == current) controller.binding?.id as? XposedService else null
+        } ?: return current
+        return withContext(Dispatchers.IO) {
+            val targets = service.runningTargets
+            fun outdated(name: String) = targets.any {
+                it.uid == Process.SYSTEM_UID && it.processName == name && it.state == HookedTarget.State.STALE
+            }
+            current.copy(
+                frameworkOutdated = outdated("system_server"),
+                audioOutdated = outdated("com.miui.audiomonitor"),
+            )
+        }
     }
 
     suspend fun save(next: Snapshot): Result<Snapshot> = withContext(dispatcher) {

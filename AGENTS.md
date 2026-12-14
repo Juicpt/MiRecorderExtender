@@ -14,7 +14,8 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 - 管理页只负责配置与状态。共享规则不引用厂商类。录音机检查、音频组件适配、系统框架适配分别维护。系统线程不做磁盘、网络、阻塞式跨进程查询或 DEX 扫描，不初始化 Compose。
 - 应用源码在 `app/src/main`，纯规则在 `app/src/main/kotlin/im/ixz/mirecorderextender/core`。`compat/recorder` 通过 `PackageManager` 读取录音机和音频组件的安装声明。结构检查通过表示可以尝试，AI 能力以宿主观测为准。
 - `config/XposedConnection.kt` 负责模块端绑定和后台串行提交。只写 `selection` 组的 `snapshot`，提交失败后保留确认值，等待新绑定。作用域和写入结果均不能证明 Hook 生效。两个宿主分别持有 `config/SelectionStore.kt` 中的 `SelectionReader`，初始化调用 `refresh()`，事件路径只读 `current()`。后台用 `installedIdentity` 核对本次安装，原生开关的本轮标识只由音频组件维护。读取异常时立即暂停，后台有界重读。损坏时仅在内部保留最高修订号，禁止将其当成确认移除。包替换时缺少可用行也要保留同一轮开关，待安装身份重新核实后再准入。
-- `ui/MainActivity.kt` 恢复前台时刷新连接和应用目录。`ui/AppCatalog.kt` 在后台按主用户安装身份核对候选，管理页使用 `QUERY_ALL_PACKAGES` 才能按名称或包名搜索未知且无桌面入口的应用。清单仅在本地处理，图标按需异步加载。原生配置只读，名单不可见时由音频组件最终去重。确认添加前再核对身份及原生名单，界面只显示连接层确认的快照。
+- `ui/AppCatalog.kt` 在后台按主用户安装身份核对候选，管理页使用 `QUERY_ALL_PACKAGES` 才能按名称或包名搜索未知且无桌面入口的应用。清单仅在本地处理，图标按需异步加载。原生配置只读，部分行缺字段时保留已知原生项，完整名单由音频组件核实。确认添加前再核对身份及原生名单，界面只显示连接层确认的快照。
+- `ui/MainActivity.kt` 用 `AppsViewModel.resume()/pause()` 管理前台检查和包变更监听。重查、绑定代次、确认配置或相关安装变化均撤销旧结果。连接、目录与双端检查共用 3 秒单调时限。`ui/HealthCheck.kt` 先核对本机条件，再按完整配置顺序求本机和双端候选的交集。`getRunningTargets()` 只辅助识别旧进程。成功超过 60 秒降为历史，不轮询。用 `CheckRefreshTest` 核对取消、超时、重绑、重装和过期。
 - `hook/ModuleEntry.kt` 分发宿主回调，`HookGroup.kt` 在整组安装完成后启用。现代模块声明在 `app/src/main/resources/META-INF/xposed`。检查 APK 中的入口类、API 102 和静态作用域 `system`、`com.miui.audiomonitor`。不得给系统进程引入界面或管理端依赖。
 - `compat/audiomonitor/voip_v1` 以宿主重新生成的数组区分原生名单和上轮合并结果。只在原生设置页确认开关后保存本轮标识，保留厂商接管的开关。接收器转交服务前用 `core/SessionGate.kt` 按原始会话配对。按实际透传顺序记录开始请求，最多保留 128 条。顺序失配或队列溢出时保留已有停止配对，暂停新增扩展直至服务重建，继续观察原生接管。溢出后仍按序核对已记录的请求，直到队首失配或记录耗尽。若命令无法配对，只有本轮服务实际准入且命令返回后活动包吻合时，才按原生优先撤销旧停止权。不得改动原生参数或授权结果。
 - 进程冷启动时，由宿主初始化本机原生名单。音频组件后台仅在本轮有可用候选且能力缓存为空时复用原生只读检查。按宿主实际能力读取 AI 或普通隐私协议，分支不明确时暂停新增。管理页不得代查受限接口。
@@ -54,7 +55,7 @@ git diff --cached --stat
 ./gradlew :app:tasks
 ./gradlew :app:testDebugUnitTest --tests '*RecorderProbeTest'
 ./gradlew :app:testDebugUnitTest --tests '*SelectionStoreTest'
-./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' :app:assembleDebugAndroidTest
+./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' --tests '*HealthCheckTest' :app:assembleDebugAndroidTest
 ./gradlew :app:testDebugUnitTest --tests '*Monitor*Test' --tests '*SessionGateTest'
 ./gradlew :app:testDebugUnitTest --tests '*HostEvidenceTest' --tests '*MonitorConnectionTest' --tests '*MonitorGenerationTest'
 ./gradlew :app:testDebugUnitTest --tests '*StatusRoundTest' :app:assembleDebug :app:assembleDebugAndroidTest

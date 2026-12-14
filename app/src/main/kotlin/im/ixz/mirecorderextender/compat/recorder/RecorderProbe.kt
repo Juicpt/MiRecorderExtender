@@ -12,6 +12,17 @@ import im.ixz.mirecorderextender.core.Check.Status
 
 enum class AiCapability { NOT_OBSERVED, AVAILABLE, UNAVAILABLE, TIMED_OUT, PERMISSION_REQUIRED }
 
+enum class RecorderIssue(val status: Status, val reason: String) {
+    UNKNOWN(Status.PENDING, "暂无法核实录音机安装状态"),
+    MISSING(Status.UNSUPPORTED, "录音机未安装"),
+    ENABLED_UNKNOWN(Status.PENDING, "暂无法核实录音机启用状态"),
+    DISABLED(Status.UNSUPPORTED, "录音机已停用"),
+    ENTRY_UNKNOWN(Status.PENDING, "暂无法核实 AI 录音纪要设置入口"),
+    ENTRY(Status.UNSUPPORTED, "AI 录音纪要设置入口缺失、停用或发生变化"),
+    SERVICE(Status.UNSUPPORTED, "录音机 AIRecordService 缺失、停用或发生变化"),
+    PROVIDER(Status.UNSUPPORTED, "录音机 AI Provider 缺失、停用或归属发生变化"),
+}
+
 data class RecorderComponent(
     val packageName: String,
     val className: String,
@@ -57,19 +68,23 @@ object RecorderProbe {
         }
     }
 
-    fun checkStructure(facts: RecorderFacts): Check = when {
-        facts.packagePresent == null -> Check(Status.PENDING, "暂无法核实录音机安装状态")
-        !facts.packagePresent -> Check(Status.UNSUPPORTED, "录音机未安装")
-        facts.recorderEnabled == null -> Check(Status.PENDING, "暂无法核实录音机启用状态")
-        !facts.recorderEnabled -> Check(Status.UNSUPPORTED, "录音机已停用")
-        !facts.settingsVisibilityKnown -> Check(Status.PENDING, "暂无法核实 AI 录音纪要设置入口")
+    fun checkStructure(facts: RecorderFacts): Check =
+        issue(facts)?.let { Check(it.status, it.reason) }
+            ?: Check(Status.READY, "录音机组件及设置入口可用", ADAPTER_ID)
+
+    fun issue(facts: RecorderFacts): RecorderIssue? = when {
+        facts.packagePresent == null -> RecorderIssue.UNKNOWN
+        !facts.packagePresent -> RecorderIssue.MISSING
+        facts.recorderEnabled == null -> RecorderIssue.ENABLED_UNKNOWN
+        !facts.recorderEnabled -> RecorderIssue.DISABLED
+        !facts.settingsVisibilityKnown -> RecorderIssue.ENTRY_UNKNOWN
         !facts.settingsEntry.matches(MONITOR_PACKAGE, SETTINGS_ACTIVITY) ->
-            Check(Status.UNSUPPORTED, "AI 录音纪要设置入口缺失、停用或发生变化")
+            RecorderIssue.ENTRY
         !facts.service.matches(RECORDER_PACKAGE, RECORD_SERVICE) || facts.service?.processName != RECORD_SERVICE_PROCESS ->
-            Check(Status.UNSUPPORTED, "录音机 AIRecordService 缺失、停用或发生变化")
+            RecorderIssue.SERVICE
         !facts.provider.matches(RECORDER_PACKAGE) ->
-            Check(Status.UNSUPPORTED, "录音机 AI Provider 缺失、停用或归属发生变化")
-        else -> Check(Status.READY, "录音机组件及设置入口可用", ADAPTER_ID)
+            RecorderIssue.PROVIDER
+        else -> null
     }
 
     /** 在模块应用或音频组件中读取当前安装声明。AI 能力由原生宿主单独检查。 */
