@@ -68,6 +68,20 @@ class SessionGateTest {
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
     }
 
+    @Test fun overflowKeepsTheFirstNativeReuseStopButIsolatesDuplicates() {
+        gate.decide(native, false)
+        confirmEnded()
+        assertEquals(Decision.ACCEPT, gate.decide(start, true))
+        val others = List(128) { native.copy(sessionId = 100 + it) }
+        others.forEach { assertEquals(Decision.NATIVE, gate.decide(it, false)) }
+        assertEquals(Decision.NATIVE, gate.decide(native, false))
+        assertEquals(Decision.NATIVE, gate.decide(nativeStop, false))
+        assertEquals(Decision.IGNORE, gate.decide(nativeStop, false))
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+        others.forEach { assertEquals(Decision.NATIVE, gate.decide(it.copy(starting = false), false)) }
+        assertEquals(Decision.IGNORE, gate.decide(start.copy(sessionId = 300), true))
+    }
+
     @Test fun nativeTakeoverRestoresNativeStopHandling() {
         gate.decide(native, false)
         confirmEnded()

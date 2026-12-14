@@ -31,7 +31,12 @@ class SessionGate {
             if (event.starting) {
                 generation++ // 同号原生开始也会使正在途中的核验失效。
                 retired -= key
-                if (nativeSessions.size < LIMIT || key in nativeSessions) nativeSessions += key else uncertain = true
+                if (nativeSessions.size >= LIMIT && key !in nativeSessions) {
+                    uncertain = true
+                    // 满载后仅为已有历史配对保留复用标记，最多额外 LIMIT 条，防止误拦正常停止。
+                    if (key !in endedNative) return Decision.NATIVE
+                }
+                nativeSessions += key
             } else if (extension != null && key in endedNative) {
                 // 服务收到状态 1 就停止。复用期间先匹配上方的活动原生配对，结束后仍需隔离旧停止。
                 return Decision.IGNORE
