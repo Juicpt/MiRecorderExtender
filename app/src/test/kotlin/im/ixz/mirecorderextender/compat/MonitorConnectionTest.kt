@@ -23,6 +23,8 @@ class MonitorConnectionTest {
     private val deaths = mutableListOf<IBinder.DeathRecipient>()
     private val active = mutableSetOf<IBinder.DeathRecipient>()
     private var dieOnLink = false
+    private var alive = true
+    private var onUnlink: (() -> Unit)? = null
     private val binder = Proxy.newProxyInstance(
         javaClass.classLoader, arrayOf(IBinder::class.java),
     ) { _, method, args ->
@@ -34,8 +36,11 @@ class MonitorConnectionTest {
                 if (dieOnLink) listener.binderDied()
                 null
             }
-            "unlinkToDeath" -> active.remove(listener)
-            "isBinderAlive" -> true
+            "unlinkToDeath" -> {
+                onUnlink?.invoke()
+                active.remove(listener)
+            }
+            "isBinderAlive" -> alive
             else -> error(method.name)
         }
     } as IBinder
@@ -44,6 +49,7 @@ class MonitorConnectionTest {
     private val invalidations = mutableListOf<() -> Unit>()
     private var onProbe: ((() -> Unit) -> Unit)? = null
     private var duringRead: (() -> Unit)? = null
+    private var afterEnqueue: (() -> Unit)? = null
     private val connection = MonitorConnection(
         current = {
             val action = duringRead
@@ -57,7 +63,12 @@ class MonitorConnectionTest {
             onProbe?.invoke(revoke)
             prove(snapshot)
         },
-        schedule = { delay, run -> pending.add { now += delay; run() } },
+        schedule = { delay, run ->
+            pending.add { now += delay; run() }
+            val action = afterEnqueue
+            afterEnqueue = null
+            action?.invoke()
+        },
         now = { now },
         log = HookLog({ now }) { _, _ -> },
     )
@@ -68,6 +79,129 @@ class MonitorConnectionTest {
             check(iterations++ < 20) { "unbounded polling" }
             pending.removeFirst()()
         }
+    }
+
+    private fun dueForRefresh() {
+        connection.changed()
+        drain()
+        now = 10_000
+        afterEnqueue = ::drain
+    }
+
+    @Test fun healthyRefreshCompletingBeforeTheFirstRequestReturnsKeepsItReady() {
+        monitor.publish(current)
+        onProbe = { revoke -> check(monitor.arm(current, revoke)) }
+        dueForRefresh()
+        assertEquals(current, connection.ready(app.packageName))
+        assertTrue(monitor.ready(current))
+        assertEquals(2, checks)
+        deaths.first().binderDied()
+        invalidations.first().invoke()
+        assertEquals(current, connection.ready(app.packageName))
+        assertEquals(1, active.size)
+        assertTrue(pending.isEmpty())
+        monitor.revoke()
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+    }
+
+    @Test fun concurrentRequestsStayReadyDuringAHealthyProbeWithoutStartingAnother() {
+        dueForRefresh()
+        var observed: Snapshot? = null
+        onProbe = { observed = connection.ready(app.packageName) }
+        val first = connection.ready(app.packageName)
+        assertEquals(current, observed)
+        assertEquals(current, first)
+        assertEquals(2, checks)
+    }
+
+    @Test fun delayedOldCallbackAfterHandoffCannotRejectAnOverlappingRead() {
+        connection.changed()
+        drain()
+        now = 10_000
+        assertEquals(current, connection.ready(app.packageName))
+        duringRead = {
+            drain()
+            invalidations.first().invoke()
+        }
+        assertEquals(current, connection.ready(app.packageName))
+        assertTrue(pending.isEmpty())
+    }
+
+    @Test fun completedRefreshOnlyReturnsTheNewlyVerifiedSubset() {
+        current = current.add(app.copy(packageName = "other.chat", uid = 12346))
+        dueForRefresh()
+        val remaining = current.copy(entries = current.entries.filter { it.identity.packageName == "other.chat" })
+        prove = { MonitorProof(remaining, binder) }
+        assertEquals(remaining, connection.ready(app.packageName))
+        assertEquals(remaining, connection.ready("other.chat"))
+    }
+
+    @Test fun failedBinderCheckBlocksRequestsBeforeUnlinking() {
+        dueForRefresh()
+        alive = false
+        var observed: Snapshot? = null
+        onUnlink = {
+            onUnlink = null
+            observed = connection.ready(app.packageName)
+        }
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        assertEquals(Snapshot.EMPTY, observed)
+        assertTrue(active.isEmpty())
+    }
+
+    @Test fun oldBinderDeathDuringRefreshCannotBeMaskedByAFastReconnect() {
+        dueForRefresh()
+        onProbe = {
+            onProbe = null
+            deaths.first().binderDied()
+        }
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        drain()
+        assertEquals(current, connection.ready(app.packageName))
+        assertEquals(1, active.size)
+    }
+
+    @Test fun newRevocationBeforeTheRefreshReplyImmediatelyBlocksConcurrentRequests() {
+        dueForRefresh()
+        var observed: Snapshot? = null
+        onProbe = { revoke ->
+            revoke()
+            observed = connection.ready(app.packageName)
+        }
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        assertEquals(Snapshot.EMPTY, observed)
+        assertTrue(checks in 2..5)
+        assertTrue(active.isEmpty())
+    }
+
+    @Test fun sameSelectionIdentityChangeDuringRefreshInvalidatesTheFirstRequest() {
+        dueForRefresh()
+        onProbe = {
+            onProbe = null
+            connection.packageChanged("other.shared", app.uid)
+        }
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        assertEquals(current, connection.ready(app.packageName))
+        assertEquals(1, active.size)
+    }
+
+    @Test fun expiredDemandReplyDropsThePreviousProofAndBoundsRetries() {
+        dueForRefresh()
+        prove = { now += 5_001; MonitorProof(it, binder) }
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        assertTrue(active.isEmpty())
+        assertTrue(checks in 2..5)
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+    }
+
+    @Test fun failedDemandRefreshRevokesBeforeTheFirstRetry() {
+        dueForRefresh()
+        prove = { null }
+        afterEnqueue = { pending.removeFirst()() }
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        drain()
+        assertTrue(active.isEmpty())
+        assertTrue(checks in 2..5)
     }
 
     @Test fun liveBinderRevocationImmediatelyBlocksThenRearmsTheSameSelection() {

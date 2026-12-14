@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicReference
 /** verified 仅含已复核安装身份的条目。请求和回包按未过滤的完整配置核验。 */
 internal class MonitorProof(val verified: Snapshot, val binder: IBinder)
 
-/** 每次重验先撤销旧凭据。阻塞操作仅在串行后台队列执行，音频回调不等待队列。 */
+/** 配置或身份变化立即换代。健康重验在同一代内交接凭据，音频回调不等待串行后台队列。 */
 internal class MonitorConnection(
     private val current: () -> Snapshot,
     private val probe: (Snapshot, () -> Unit) -> MonitorProof?,
@@ -38,13 +38,14 @@ internal class MonitorConnection(
         }
     }
 
-    private fun replace(previous: Generation, reconnects: Int = 0): Boolean {
+    private fun replace(previous: Generation, reconnects: Int = 0, retry: Boolean = false): Boolean {
         val next = Generation(current(), reconnects)
         if (!generation.compareAndSet(previous, next)) return false
         schedule(0) {
             previous.link?.detach()
             if (active(next) && next.snapshot.entries.isNotEmpty() && next.snapshot.valid()) {
                 when {
+                    retry -> schedule(RETRIES.first()) { attempt(next, 1) }
                     reconnects == 0 -> attempt(next, 0)
                     reconnects <= RETRIES.size -> schedule(RETRIES[reconnects - 1]) { attempt(next, 0) }
                     else -> {
@@ -71,11 +72,11 @@ internal class MonitorConnection(
 
     private fun active(state: Generation) = current() === state.snapshot && generation.get() === state
 
-    private fun attempt(state: Generation, index: Int) {
-        if (!active(state)) return
+    private fun attempt(state: Generation, index: Int, refreshing: Link? = null) {
+        if (!active(state) || state.link !== refreshing) return
         val accepted = runCatching {
             val started = now()
-            val link = Link(state)
+            val link = Link(state, refreshing)
             val proof = probe(state.snapshot, link::invalidate) ?: return@runCatching false
             val verified = proof.verified
             if (!active(state) || now() - started > MAX_REPLY_MS || verified.entries.isEmpty() ||
@@ -83,6 +84,12 @@ internal class MonitorConnection(
                 !state.snapshot.entries.containsAll(verified.entries)) return@runCatching false
             link.attach(proof, started)
         }.getOrDefault(false)
+        if (accepted) refreshing?.detach()
+        else if (refreshing != null) {
+            // 已用掉首次尝试。即使重试很快成功，原请求也不得跨过本次失效。
+            refreshing.failed()
+            return
+        }
         if (!active(state)) return
         if (accepted) {
             log.info("系统框架已核验音频组件就绪凭据")
@@ -93,8 +100,9 @@ internal class MonitorConnection(
         }
     }
 
-    private inner class Link(private val state: Generation) : IBinder.DeathRecipient {
+    private inner class Link(private val state: Generation, private var previous: Link?) : IBinder.DeathRecipient {
         @Volatile private var dead = false
+        private var published = false
         private lateinit var proof: MonitorProof
         private var refreshAfter = Long.MAX_VALUE
         private val requested = AtomicBoolean()
@@ -104,26 +112,33 @@ internal class MonitorConnection(
             // 撤销通知可能丢失。仅由候选事件请求一次后台复核，接收端始终独立检查本轮确认。
             if (now() >= refreshAfter && state.snapshot.entries.any { it.identity.packageName == name } &&
                 requested.compareAndSet(false, true)) {
-                schedule(0) { if (active(state)) replace(state) }
+                schedule(0) { if (!dead) attempt(state, 0, this) }
             }
-            return if (dead || !active(state)) Snapshot.EMPTY else proof.verified
+            // 后台可能已完成交接。只接受同代当前凭据，使用本轮重新核实的安装子集。
+            if (!active(state)) return Snapshot.EMPTY
+            val live = state.link ?: return Snapshot.EMPTY
+            return if (live.dead) Snapshot.EMPTY else live.proof.verified
         }
 
         fun attach(reply: MonitorProof, started: Long): Boolean {
             proof = reply
             refreshAfter = started + DEMAND_DELAY_MS
-            var published = false
             try {
                 proof.binder.linkToDeath(this, 0)
                 if (!proof.binder.isBinderAlive) return false
-                synchronized(this) {
-                    if (dead || !active(state) || now() - started > MAX_REPLY_MS) return false
+                synchronized(state) {
+                    if (!active(state) || now() - started > MAX_REPLY_MS || dead ||
+                        state.link !== previous || previous?.dead == true) return false
                     state.link = this
+                    previous = null
                     published = true
                 }
                 return true
             } finally {
-                if (!published) detach()
+                if (!published) {
+                    previous?.dead = true
+                    detach()
+                }
             }
         }
 
@@ -133,11 +148,23 @@ internal class MonitorConnection(
 
         override fun binderDied() = invalidate()
 
+        fun failed() {
+            dead = true
+            if (replace(state, state.reconnects, retry = true)) {
+                log.warn("音频组件就绪核验未通过，暂停新增扩展")
+            }
+        }
+
         fun invalidate() {
-            synchronized(this) {
-                if (dead) return
+            synchronized(state) {
+                // 交接后可能还有读取方持有旧引用，迟到通知不能让这次读取误判为失联。
+                if (dead || (published && state.link !== this)) return
                 dead = true
-                if (state.link !== this) return
+                if (!published) {
+                    // 回包前接收端可能已改用新通知地址，撤销也要立即阻断旧凭据。
+                    previous?.dead = true
+                    return
+                }
             }
             // 旧进程迟到的回调无权撤销已替换的凭据。
             // 成功回包不能重置自动重连次数，防止对端反复退出时无限拉起。
