@@ -3,6 +3,7 @@ package im.ixz.mirecorderextender.compat.framework
 import android.os.IBinder
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.hook.HookLog
+import im.ixz.mirecorderextender.hook.Readiness
 import java.util.concurrent.atomic.AtomicReference
 
 /** verified 仅含已复核安装身份的条目。请求和回包按未过滤的完整配置核验。 */
@@ -16,12 +17,18 @@ internal class MonitorConnection(
     private val now: () -> Long,
     private val log: HookLog,
 ) : AutoCloseable {
-    private class Generation(val snapshot: Snapshot) {
+    private class Generation(val snapshot: Snapshot, val reconnects: Int = 0) {
         @Volatile var link: Link? = null
         @Volatile var retryAfter = Long.MAX_VALUE
     }
 
     private val generation = AtomicReference<Generation?>(Generation(Snapshot.EMPTY))
+
+    fun packageChanged(name: String?, uid: Int) {
+        // 系统录音配置取 getPackagesForUid(uid) 的第一项。同 UID 的其他包也会改变归属。
+        if (name == Readiness.AUTHORITY ||
+            current().entries.any { it.identity.packageName == name || it.identity.uid == uid }) changed()
+    }
 
     fun changed() {
         while (true) {
@@ -30,12 +37,21 @@ internal class MonitorConnection(
         }
     }
 
-    private fun replace(previous: Generation): Boolean {
-        val next = Generation(current())
+    private fun replace(previous: Generation, reconnects: Int = 0): Boolean {
+        val next = Generation(current(), reconnects)
         if (!generation.compareAndSet(previous, next)) return false
         schedule(0) {
             previous.link?.detach()
-            if (next.snapshot.entries.isNotEmpty() && next.snapshot.valid()) attempt(next, 0)
+            if (active(next) && next.snapshot.entries.isNotEmpty() && next.snapshot.valid()) {
+                when {
+                    reconnects == 0 -> attempt(next, 0)
+                    reconnects <= RETRIES.size -> schedule(RETRIES[reconnects - 1]) { attempt(next, 0) }
+                    else -> {
+                        next.retryAfter = now() + DEMAND_DELAY_MS
+                        log.warn("音频组件反复退出，暂停自动重连")
+                    }
+                }
+            }
         }
         return true
     }
@@ -106,7 +122,8 @@ internal class MonitorConnection(
                 if (state.link !== this) return
             }
             // 旧进程迟到的回调无权撤销已替换的凭据。
-            replace(state)
+            // 成功回包不能重置自动重连次数，防止对端反复退出时无限拉起。
+            replace(state, state.reconnects + 1)
         }
     }
 

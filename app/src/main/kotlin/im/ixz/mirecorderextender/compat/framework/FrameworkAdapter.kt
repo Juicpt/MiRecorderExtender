@@ -7,12 +7,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioRecordingConfiguration
 import android.net.Uri
+import android.os.Binder
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
 import im.ixz.mirecorderextender.compat.framework.hyperos4.AudioEvents
+import im.ixz.mirecorderextender.compat.framework.hyperos4.CallingIdentity
 import im.ixz.mirecorderextender.compat.framework.hyperos4.FrameworkProfile
 import im.ixz.mirecorderextender.compat.framework.hyperos4.HyperOsContracts
 import im.ixz.mirecorderextender.compat.framework.hyperos4.mappedState
@@ -43,6 +45,11 @@ internal fun verifiedInstallations(
     identity(app.packageName) == app && packagesForUid(app.uid)?.singleOrNull() == app.packageName
 })
 
+private object BinderIdentity : CallingIdentity {
+    override fun clear() = Binder.clearCallingIdentity()
+    override fun restore(saved: Long) = Binder.restoreCallingIdentity(saved)
+}
+
 internal class FrameworkAdapter(private val module: XposedModule, private val log: HookLog) {
     fun install(loader: ClassLoader, group: HookGroup) {
         val sdk = Build.VERSION.SDK_INT
@@ -67,7 +74,7 @@ internal class FrameworkAdapter(private val module: XposedModule, private val lo
         }
         val host = matches.single { it.first == selected.adapterId }.second
         val selection = FrameworkSelection(module, loader, log)
-        val events = AudioEvents(selection::ready, selection::hit, selection::failed)
+        val events = AudioEvents(selection::ready, selection::hit, selection::failed, BinderIdentity)
         val installed = group.install(listOf({
             val handle = module.hook(host.broadcast).intercept { chain ->
                 if (!group.enabled) chain.proceed()
@@ -135,8 +142,7 @@ private class FrameworkSelection(
                 if (reader.current().entries.isNotEmpty()) changed()
                 return
             }
-            val name = intent.data?.schemeSpecificPart ?: return
-            if (name == Readiness.AUTHORITY || selected(name)) changed()
+            monitor.packageChanged(intent.data?.schemeSpecificPart, intent.getIntExtra(Intent.EXTRA_UID, -1))
         }
     }
 

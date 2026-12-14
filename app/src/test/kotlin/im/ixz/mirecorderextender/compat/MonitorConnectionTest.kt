@@ -116,6 +116,51 @@ class MonitorConnectionTest {
         assertEquals(1, active.size)
     }
 
+    @Test fun sharedUidPackageAdditionAndRemovalInvalidateTheWholeProof() {
+        connection.changed()
+        drain()
+        val initial = checks
+        connection.packageChanged("other.unrelated", 15000)
+        drain()
+        assertEquals(initial, checks)
+        prove = { null }
+        connection.packageChanged("other.shared", 12345)
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        drain()
+        assertTrue(active.isEmpty())
+        prove = { MonitorProof(it, binder) }
+        connection.packageChanged("other.shared", 12345)
+        drain()
+        assertEquals(current, connection.ready(app.packageName))
+        connection.packageChanged(app.packageName, -1)
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        drain()
+        assertEquals(current, connection.ready(app.packageName))
+    }
+
+    @Test fun repeatedlyDyingReceiverCannotStartAnUnboundedChainOfProbes() {
+        connection.changed()
+        drain()
+        repeat(12) {
+            active.singleOrNull()?.binderDied()
+            drain()
+        }
+        assertTrue(checks in 2..5)
+        assertTrue(active.isEmpty())
+        val exhausted = checks
+        now += 60_000
+        assertEquals(Snapshot.EMPTY, connection.ready("other.app"))
+        drain()
+        assertEquals(exhausted, checks)
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        drain()
+        assertEquals(exhausted + 1, checks)
+        assertEquals(current, connection.ready(app.packageName))
+        active.single().binderDied()
+        drain()
+        assertEquals(current, connection.ready(app.packageName))
+    }
+
     @Test fun deathDuringQualificationCannotReturnRevokedProof() {
         connection.changed()
         drain()

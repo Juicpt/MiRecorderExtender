@@ -2,6 +2,7 @@ package im.ixz.mirecorderextender.compat
 
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.MonitorGeneration
 import im.ixz.mirecorderextender.compat.framework.hyperos4.AudioEvents
+import im.ixz.mirecorderextender.compat.framework.hyperos4.CallingIdentity
 import im.ixz.mirecorderextender.compat.framework.hyperos4.FrameworkProfile
 import im.ixz.mirecorderextender.compat.framework.hyperos4.HyperOsContracts
 import im.ixz.mirecorderextender.compat.framework.verifiedInstallations
@@ -28,7 +29,24 @@ class FrameworkAdapterTest {
     private var framework = selected
     private var hits = 0
     private var failures = 0
-    private val events = AudioEvents({ framework }, { hits++ }, { failures++ })
+    private val caller = object : CallingIdentity {
+        var token = 42L
+        var captures = 0
+        var failNextRestore = false
+        override fun clear(): Long {
+            captures++
+            return token.also { token = 0 }
+        }
+
+        override fun restore(saved: Long) {
+            if (failNextRestore) {
+                failNextRestore = false
+                error("restore")
+            }
+            token = saved
+        }
+    }
+    private val events = AudioEvents({ framework }, { hits++ }, { failures++ }, caller)
     private val start = EventContext(3, app.packageName, app.uid, 21, 7, false, false, false, true, true)
     private val stop = start.copy(state = 1)
 
@@ -123,6 +141,99 @@ class FrameworkAdapterTest {
         assertEquals(false, events.support(app.packageName) { false })
         assertEquals(1, hits)
         assertTrue(send(stop))
+    }
+
+    @Test fun restoresCallingIdentityWhenSecondLookupIsInlined() {
+        events.broadcast({ start }) {
+            assertEquals(true, events.support(app.packageName) { false })
+            assertEquals(42L, caller.token)
+            // 宿主自行清除后，内联查询返回原表结果，两个恢复分支都没进入。
+            caller.token = 0
+        }
+        assertEquals(42L, caller.token)
+        assertEquals(0, hits)
+    }
+
+    @Test fun restoresCallingIdentityWhenSecondLookupThrowsAndWhenStopIsInterrupted() {
+        val original = IllegalStateException("host")
+        assertSame(original, assertThrows(IllegalStateException::class.java) {
+            events.broadcast({ start }) {
+                assertEquals(true, events.support(app.packageName) { false })
+                assertEquals(42L, caller.token)
+                caller.token = 0
+                events.support(app.packageName) { throw original }
+            }
+        })
+        assertEquals(42L, caller.token)
+        assertTrue(send(start.copy(sessionId = 22)))
+        caller.token = 99
+        events.broadcast({ stop.copy(sessionId = 22) }) {
+            assertEquals(true, events.support(app.packageName) { false })
+            assertEquals(99L, caller.token)
+            caller.token = 0
+        }
+        assertEquals(99L, caller.token)
+        assertTrue(send(stop.copy(sessionId = 22)))
+    }
+
+    @Test fun nativeAndDeniedLookupsNeverTouchCallingIdentity() {
+        assertTrue(send(start, native = true))
+        assertFalse(send(start.copy(clientUid = 12346)))
+        assertFalse(send(stop))
+        assertEquals(0, caller.captures)
+    }
+
+    @Test fun identityFailureNeverLeaksIntoTheHostOrMasksItsException() {
+        caller.failNextRestore = true
+        events.broadcast({ start }) {
+            assertEquals(false, events.support(app.packageName) { false })
+            assertEquals(42L, caller.token)
+            assertEquals(false, events.support(app.packageName) { false })
+        }
+        assertFalse(send(stop))
+    }
+
+    @Test fun finalRestoreFailureDoesNotReplaceTheOriginalError() {
+        val original = IllegalArgumentException("host")
+        assertSame(original, assertThrows(IllegalArgumentException::class.java) {
+            events.broadcast({ start }) {
+                assertEquals(true, events.support(app.packageName) { false })
+                caller.token = 0
+                caller.failNextRestore = true
+                throw original
+            }
+        })
+        assertEquals(42L, caller.token)
+    }
+
+    @Test fun nestedStopAfterSecondLookupReleasesOnlyItsStart() {
+        events.broadcast({ start }) {
+            assertEquals(true, events.support(app.packageName) { false })
+            caller.token = 0
+            assertEquals(true, events.support(app.packageName) { false })
+            framework = Snapshot.EMPTY
+            assertTrue(send(stop))
+            assertEquals(0L, caller.token)
+            assertFalse(send(stop))
+        }
+        assertEquals(42L, caller.token)
+        framework = selected
+        assertTrue(send(start.copy(sessionId = 22)))
+        assertFalse(send(stop))
+        assertTrue(send(stop.copy(sessionId = 22)))
+    }
+
+    @Test fun delayedFailedStartCannotRetireNewOwnerAfterNestedStop() {
+        assertThrows(IllegalStateException::class.java) {
+            events.broadcast({ start }) {
+                repeat(2) { assertEquals(true, events.support(app.packageName) { false }) }
+                assertTrue(send(stop))
+                assertTrue(send(start.copy(sessionId = 22)))
+                error("delayed failure")
+            }
+        }
+        assertFalse(send(stop))
+        assertTrue(send(stop.copy(sessionId = 22)))
     }
 
     @Test fun nativeFailureProceedsOnce() {
