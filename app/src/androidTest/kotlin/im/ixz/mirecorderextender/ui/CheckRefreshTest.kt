@@ -226,6 +226,27 @@ class CheckRefreshTest {
         }
     }
 
+    @Test fun installDuringInitialReadRefreshesOnBrowse() {
+        val entered = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        exercise(read = {
+            if (entered.complete(Unit)) {
+                release.await(5, TimeUnit.SECONDS)
+                catalog
+            } else catalog.copy(rows = listOf(row, another))
+        }) {
+            entered.await()
+            packageChanged(extra.packageName)
+            onAction(AppsAction.Browse)
+            onAction(AppsAction.Search(extra.packageName))
+            release.countDown()
+            val fresh = state.first { !it.refreshing }
+            assertEquals(listOf(another), fresh.available())
+            onAction(AppsAction.Add(another))
+            assertEquals(another, state.value.edit?.row)
+        }
+    }
+
     @Test fun lateCatalogCanBeBrowsedWithoutRestartingDiagnosis() {
         val reads = AtomicInteger()
         val release = CountDownLatch(1)

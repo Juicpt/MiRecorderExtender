@@ -197,7 +197,7 @@ class AppsViewModel internal constructor(
         when (action) {
             AppsAction.Browse -> {
                 mutable.value = old.copy(browsing = true)
-                if (!old.refreshing && (directoryDirty || old.catalog?.visible != true)) recheck()
+                if (directoryDirty || (!old.refreshing && old.catalog?.visible != true)) recheck()
             }
             is AppsAction.Search -> mutable.value = old.copy(query = action.query)
             is AppsAction.Add -> if (old.writable && !old.refreshing && !old.full && action.row.identity != null &&
