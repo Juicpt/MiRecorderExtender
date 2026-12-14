@@ -14,6 +14,7 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 - 管理页只负责配置与状态。共享规则不引用厂商类。录音机检查、音频组件适配、系统框架适配分别维护。系统线程不做磁盘、网络、阻塞式跨进程查询或 DEX 扫描，不初始化 Compose。
 - 应用源码在 `app/src/main`，纯规则在 `app/src/main/kotlin/im/ixz/mirecorderextender/core`。`compat/recorder` 通过 `PackageManager` 读取录音机和音频组件的安装声明。结构检查通过表示可以尝试，AI 能力以宿主观测为准。
 - `config/XposedConnection.kt` 负责模块端绑定和后台串行提交。只写 `selection` 组的 `snapshot`，提交失败后保留确认值，等待新绑定。作用域和写入结果均不能证明 Hook 生效。两个宿主分别持有 `config/SelectionStore.kt` 中的 `SelectionReader`，初始化调用 `refresh()`，事件路径只读 `current()`。后台用 `installedIdentity` 核对本次安装，原生开关的本轮标识只由音频组件维护。
+- `ui/MainActivity.kt` 恢复前台时刷新连接和应用目录。`ui/AppCatalog.kt` 在后台按主用户安装身份核对候选，管理页使用 `QUERY_ALL_PACKAGES` 才能按名称或包名搜索未知且无桌面入口的应用。清单仅在本地处理，图标按需异步加载。原生配置只读，名单不可见时由音频组件最终去重。确认添加前再核对身份及原生名单，界面只显示连接层确认的快照。
 - 复用平台能力和稳定、持续维护的开源库。引入前核查上游正式发布、维护记录、许可证、体积、传递依赖和权限。集中固定版本，优先复用已有依赖。不要自行维护已有成熟实现的副本。
 - 不绕过授权、企业策略、厂商禁用规则、音源限制或录音提示。不伪造系统事件，不写全局配置，不引入常驻服务。错误时保持原生行为，避免重复调用和影响已开始会话的停止与保存。
 
@@ -40,6 +41,7 @@ git diff --cached --stat
 ./gradlew :app:tasks
 ./gradlew :app:testDebugUnitTest --tests '*RecorderProbeTest'
 ./gradlew :app:testDebugUnitTest --tests '*SelectionStoreTest'
+./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' :app:assembleDebugAndroidTest
 ./gradlew :app:test :app:assembleDebug :app:lintDebug
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions app/build/outputs/apk/debug/app-debug.apk
@@ -48,7 +50,7 @@ git diff --cached --stat
 
 本地 Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。单元测试报告为 `app/build/reports/tests/testDebugUnitTest/index.html`，Lint 报告为 `app/build/reports/lint-results-debug.html`。
 
-设置入口查询的 Android 回归用例需要 Android 13 或更新版本。将 `MIRECORDER_TEST_ADB_PORT` 和 `MIRECORDER_TEST_EMULATOR` 设为已授权的测试模拟器所用 ADB 端口和序列号。以下命令会安装本地 Debug 构建、测试 APK，并运行指定用例。
+设置入口和 Compose 回归用例需要 Android 13 或更新版本。将 `MIRECORDER_TEST_ADB_PORT` 和 `MIRECORDER_TEST_EMULATOR` 设为已授权的测试模拟器所用 ADB 端口和序列号。以下命令会安装本地 Debug 构建、测试 APK，并运行全部 instrumentation 用例。
 
 ```sh
 ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
@@ -57,10 +59,11 @@ git diff --cached --stat
 "$ANDROID_HOME/platform-tools/adb" -P "$MIRECORDER_TEST_ADB_PORT" -s "$MIRECORDER_TEST_EMULATOR" \
   install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 "$ANDROID_HOME/platform-tools/adb" -P "$MIRECORDER_TEST_ADB_PORT" -s "$MIRECORDER_TEST_EMULATOR" \
-  shell am instrument -w -e class im.ixz.mirecorderextender.compat.RecorderEntryTest \
+  shell am instrument -w \
   im.ixz.mirecorderextender.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+- 在隔离模拟器核对未连接时的浏览、搜索与系统返回，使用合成数据检查添加和移除提示、提交失败、深浅色及大字体。还原测试前的字体和主题设置。
 - 只操作用户授权的目标设备。安装、重启或改变设备状态前确认授权范围和影响。录音测试使用经同意的专用会话，不读取已有私人录音，不联系真实联系人。
 - 分别核对列表、原生开关与提示、事件启停、双方声音、保存回放、转写和纪要。缺少证据时写明待实测、失败或已知限制。不得用静态分析、构建成功或模拟测试替代实机结论。
 - 设备地址、序列号、私人应用清单、录音及转写、签名私钥、厂商 APK、框架二进制和反编译源码均不得提交。诊断日志要脱敏并限频。
