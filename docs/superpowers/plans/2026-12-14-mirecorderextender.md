@@ -76,7 +76,7 @@ assertFalse(selectUnique(emptyList()).isReady)
 
 **接口**　`AppIdentity(packageName: String, uid: Int, firstInstallTime: Long, signer: String)`，`Candidate(identity: AppIdentity, token: String)`，`Snapshot(revision: Long, entries: List<Candidate>)`。提供 `SelectionStore.save(next: Snapshot): Result<Snapshot>`、`SelectionStore.accept(next: Snapshot): Boolean`、`SelectionStore.current(): Snapshot`，以及 `XposedConnection.state: StateFlow<ConnectionState>` 表示服务、作用域和能力。
 
-- [ ] 1. 写 `failedCommitKeepsLastConfirmed`、`staleUpdateIgnored`、`newInstallRequiresNewOptIn`、`unsupportedSchemaDisablesNewSessions`。模拟写失败后底层缓存已是新值。
+- [x] 1. 写 `failedCommitKeepsLastConfirmed`、`staleUpdateIgnored`、`newInstallRequiresNewOptIn`、`unsupportedSchemaDisablesNewSessions`。模拟写失败后底层缓存已是新值。
 
 ```kotlin
 assertTrue(store.save(rejectedWrite).isFailure)
@@ -86,11 +86,11 @@ assertNotEquals(removed.token, readded.token)
 assertTrue(invalidStore.current().entries.isEmpty())
 ```
 
-- [ ] 2. 运行 `./gradlew :app:testDebugUnitTest --tests '*SelectionStoreTest'`，确认写失败或快照缺失的红灯。
-- [ ] 3. 使用 [API](https://github.com/libxposed/api/releases/tag/102.0.0) 的 `compileOnly` 和 [Service](https://github.com/libxposed/service/releases/tag/102.0.0) 的 `implementation`。用 `XposedServiceHelper.registerListener` 管理绑定和断开。用稳定序列化库编码包含独立格式版本的单一配置值，远程组 `selection`，键 `snapshot`。
-- [ ] 4. 模块后台串行提交，仅在 `commit()` 成功后发布确认值。对失败缓存重新绑定或核验后再提交。Hook 端注册并持有监听器，校验用户、字段、数量和修订号，发布只读快照，损坏时禁止新扩展。删除重加生成新标识，保留结束配对。
-- [ ] 5. 重跑指定测试和 `./gradlew :app:testDebugUnitTest`，包含乱序、重复写、无作用域、断开与恢复，要求全绿。
-- [ ] 6. 提交 `feat: 管理候选身份和可验证的远程配置`。
+- [x] 2. 运行 `./gradlew :app:testDebugUnitTest --tests '*SelectionStoreTest'`，确认写失败或快照缺失的红灯。
+- [x] 3. 使用 [API](https://github.com/libxposed/api/releases/tag/102.0.0) 的 `compileOnly` 和 [Service](https://github.com/libxposed/service/releases/tag/102.0.0) 的 `implementation`。用 `XposedServiceHelper.registerListener` 管理绑定和断开。用稳定序列化库编码包含独立格式版本的单一配置值，远程组 `selection`，键 `snapshot`。
+- [x] 4. 模块后台串行提交，仅在 `commit()` 成功后发布确认值。对失败缓存重新绑定或核验后再提交。Hook 端注册并持有监听器，校验用户、字段、数量和修订号，发布只读快照，损坏时禁止新扩展。删除重加生成新标识，保留结束配对。
+- [x] 5. 重跑指定测试和 `./gradlew :app:testDebugUnitTest`，包含乱序、重复写、无作用域、断开与恢复，要求全绿。
+- [x] 6. 提交 `feat: 管理候选身份和可验证的远程配置`。
 
 ### 任务 3　Compose 应用管理
 
@@ -98,7 +98,7 @@ assertTrue(invalidStore.current().entries.isEmpty())
 
 **接口**　消费任务 1 的 `Check` 和任务 2 的配置及连接状态。提供 `AppCatalog.filter(rows: List<AppRow>, query: String): List<AppRow>`，`AppsViewModel.state: StateFlow<AppsState>`，`@Composable fun AppsScreen(state: AppsState, onAction: (AppsAction) -> Unit)`。界面事件包括搜索、添加、确认、撤销和移除。
 
-- [ ] 1. 写 `sameLabelKeepsBothPackages`、`excludeIneligibleApps` 和 Compose 用例 `saveFailureDoesNotAddRow`、`removeShowsPending`。覆盖无桌面入口、已停用、系统包、模块自身、重名及原生重复项。
+- [x] 1. 写 `sameLabelKeepsBothPackages`、`excludeIneligibleApps` 和 Compose 用例 `saveFailureDoesNotAddRow`、`removeShowsPending`。覆盖无桌面入口、已停用、系统包、模块自身、重名及原生重复项。
 
 ```kotlin
 assertEquals(listOf("com.larksuite.suite"), AppCatalog.filter(rows, "LARKSUITE").map { it.packageName })
@@ -106,10 +106,12 @@ assertEquals(2, AppCatalog.filter(sameLabel, "会议").size)
 compose.onNodeWithText("移除已保存，生效待确认").assertIsDisplayed()
 ```
 
-- [ ] 2. 执行 `./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' :app:assembleDebugAndroidTest`，确认缺失的目录规则和 UI 入口。
-- [ ] 3. 实现主用户应用查询、按包名区分、异步图标加载及生命周期刷新。用 Compose Material 3 展示作用域、兼容性、搜索和移除确认。仅持久化选中身份，保留原生开关。写失败、配置待生效和无可见性分别显示，不暴露内部类名。只显示可证实的状态，远程提交成功后不能据此显示 Hook 已生效。
-- [ ] 4. 重跑步骤 2。只在隔离模拟器或专用测试设备用测试数据执行 `./gradlew :app:connectedDebugAndroidTest`，检查大字体、深浅色、返回和提示。不得用临时签名覆盖主力机上的长期签名版本。没有可用的隔离环境时保留待测项，不能用测试 APK 编译替代执行。
-- [ ] 5. 提交 `feat: 用 Compose 管理第三方录音候选`。
+- [x] 2. 执行 `./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' :app:assembleDebugAndroidTest`，确认缺失的目录规则和 UI 入口。
+- [x] 3. 实现主用户应用查询、按包名区分、异步图标加载及生命周期刷新。用 Compose Material 3 展示作用域、兼容性、搜索和移除确认。仅持久化选中身份，保留原生开关。写失败、配置待生效和无可见性分别显示，不暴露内部类名。只显示可证实的状态，远程提交成功后不能据此显示 Hook 已生效。
+- [x] 4. 重跑步骤 2。只在隔离模拟器或专用测试设备用测试数据执行 `./gradlew :app:connectedDebugAndroidTest`，检查大字体、深浅色、返回和提示。不得用临时签名覆盖主力机上的长期签名版本。没有可用的隔离环境时保留待测项，不能用测试 APK 编译替代执行。
+- [x] 5. 提交 `feat: 用 Compose 管理第三方录音候选`。
+
+第三阶段已通过 34 项 JVM 测试和 12 项 Android 测试。为隔离同时连接的个人手机，使用 [AGENTS.md](../../../AGENTS.md) 中显式指定测试模拟器的 instrumentation 命令执行同一套测试。未运行 `connectedDebugAndroidTest`。Android 13 模拟器已核对搜索、无桌面入口、深浅色、大字和返回行为。真实 LSPosed 与小米原生列表留到第六阶段。
 
 ### 任务 4　音频组件列表和原生开关
 
