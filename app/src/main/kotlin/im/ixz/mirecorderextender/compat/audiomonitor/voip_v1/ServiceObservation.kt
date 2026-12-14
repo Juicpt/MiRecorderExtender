@@ -17,6 +17,7 @@ internal class ServiceObservation(private val gate: SessionGate, private val act
     private val current = ThreadLocal<Frame>()
     private val pending = ArrayDeque<Pending>()
     private var previousService = WeakReference<Any>(null)
+    private var boundService = WeakReference<Any>(null)
     var accepting = true
         private set
 
@@ -35,19 +36,24 @@ internal class ServiceObservation(private val gate: SessionGate, private val act
     }
 
     private fun suspendMatching() {
-        // 丢弃任一旧项后同包命令都可能错位。保留已经确认的停止权，等服务重建。
+        // 丢弃任一旧项后同包命令都可能错位。暂停新增，但仍须观察原生接管。
         pending.clear()
         accepting = false
     }
 
     private fun match(service: Any, pkg: String?, source: Int, state: Int): SessionGate.Dispatch? {
         if (previousService.get() === service) return null
+        val bound = boundService.get()
+        if (bound != null && bound !== service) return null
+        if (bound == null) boundService = WeakReference(service)
         if (state == 6 || state == 7) return gate.dispatch(native = true)
-        if (state != 3 || !accepting) return null
+        if (state != 3) return null
+        // 服务不带会话号。无法证明是扩展自己的命令时，优先保护实际获准且活动包吻合的原生会话。
+        if (!accepting) return gate.dispatch(native = true)
         val first = pending.removeFirstOrNull()
         if (first == null || first.pkg != pkg || first.source != source) {
             suspendMatching()
-            return null
+            return gate.dispatch(native = true)
         }
         return first.dispatch
     }
@@ -80,7 +86,10 @@ internal class ServiceObservation(private val gate: SessionGate, private val act
     }
 
     fun destroyed(service: Any?) {
+        val bound = boundService.get()
+        if (service == null || service === previousService.get() || (bound != null && service !== bound)) return
         previousService = WeakReference(service)
+        boundService.clear()
         pending.clear()
         accepting = true
         gate.displaceExtension()

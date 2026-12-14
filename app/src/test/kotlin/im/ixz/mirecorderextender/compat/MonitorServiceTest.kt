@@ -74,27 +74,89 @@ class MonitorServiceTest {
         assertEquals(Decision.ACCEPT, gate.decide(stop.copy(sessionId = 99), false))
     }
 
-    @Test fun outOfOrderServiceCommandCannotClaimOwnershipUntilRecreated() {
+    private fun acceptedThenMismatch(target: Any = service) {
         forward(start)
-        observation.command(service, "other.chat", 7, 3) {
-            observation.allowed(service, "other.chat", 7, 3, true)
+        command(true, target)
+        observation.command(target, "other.chat", 7, 3) {
+            observation.allowed(target, "other.chat", 7, 3, true)
         }
-        command(true)
         assertEquals(false, observation.accepting)
+    }
+
+    private fun acceptedThenOverflow() {
+        forward(start)
+        command(true)
+        val native = start.copy(sessionId = 42, native = true)
+        repeat(150) { forward(native) }
+        assertEquals(false, observation.accepting)
+    }
+
+    @Test fun mismatchAlonePreservesTheOriginalStopAndSuspendsNewExtensions() {
+        acceptedThenMismatch()
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
         observation.destroyed(service)
         assertEquals(true, observation.accepting)
     }
 
-    @Test fun overflowPreservesStopAndDoesNotRealignOnALaterCommand() {
-        forward(start)
-        val native = start.copy(sessionId = 42, native = true)
-        repeat(150) { forward(native) }
+    @Test fun acceptedSamePackageTakeoverAfterMismatchCancelsTheOriginalStop() {
+        acceptedThenMismatch()
+        forward(start.copy(sessionId = 43, native = true))
         command(true)
         assertEquals(false, observation.accepting)
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+    }
+
+    @Test fun rejectedSamePackageTakeoverAfterMismatchKeepsTheOriginalStop() {
+        acceptedThenMismatch()
+        forward(start.copy(sessionId = 43, native = true))
+        command(false)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun overflowAlonePreservesStopUntilAnAcceptedCommand() {
+        acceptedThenOverflow()
         assertEquals(Decision.ACCEPT, gate.decide(stop, false))
         observation.destroyed(service)
         assertEquals(true, observation.accepting)
+    }
+
+    @Test fun acceptedSamePackageTakeoverAfterOverflowCancelsTheOriginalStop() {
+        acceptedThenOverflow()
+        forward(start.copy(sessionId = 43, native = true))
+        command(true)
+        assertEquals(false, observation.accepting)
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+    }
+
+    @Test fun rejectedSamePackageTakeoverAfterOverflowKeepsTheOriginalStop() {
+        acceptedThenOverflow()
+        command(false)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun unpairedAcceptedCommandCannotBeAssumedToBelongToTheOriginalStart() {
+        forward(start)
+        command(true)
+        command(true)
+        assertEquals(false, observation.accepting)
+        assertEquals(Decision.IGNORE, gate.decide(stop, false))
+    }
+
+    @Test fun oldInstanceCannotCancelTheReplacementStopWhileMatchingIsSuspended() {
+        observation.destroyed(service)
+        val replacement = Any()
+        acceptedThenMismatch(replacement)
+        command(true, service)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun lateDestroyCannotClearTheNewOwnerOrRecoverMatching() {
+        observation.destroyed(service)
+        val replacement = Any()
+        acceptedThenMismatch(replacement)
+        observation.destroyed(service)
+        assertEquals(false, observation.accepting)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
     }
 
     @Test fun destroyedServiceCannotConsumeNewReceiversOrTransferTheirStops() {
