@@ -94,11 +94,12 @@ object RecorderProbe {
         )
         if (facts.recorderEnabled != true) return facts
 
-        // 默认匹配跳过当前用户已停用的包和组件。
-        val entry = packages.resolveActivity(
-            Intent(SETTINGS_ACTION).setPackage(MONITOR_PACKAGE),
-            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
-        )?.activityInfo
+        val entry = querySettingsEntry { action, owner, activity, flags ->
+            packages.queryIntentActivities(
+                Intent(action).setClassName(owner, activity),
+                PackageManager.ResolveInfoFlags.of(flags),
+            ).singleOrNull()?.activityInfo?.toRecorderComponent()
+        }
         val canInspectEntry = entry != null || context.canConfirmMissingPackage(MONITOR_PACKAGE) || queryInstalled {
             packages.getApplicationInfo(MONITOR_PACKAGE, PackageManager.ApplicationInfoFlags.of(0))
         } != null
@@ -108,11 +109,16 @@ object RecorderProbe {
         val provider = packages.resolveContentProvider(AI_PROVIDER_AUTHORITY, PackageManager.ComponentInfoFlags.of(0))
         return facts.copy(
             settingsVisibilityKnown = canInspectEntry,
-            settingsEntry = entry?.toRecorderComponent(),
+            settingsEntry = entry,
             service = service?.toRecorderComponent(),
             provider = provider?.toRecorderComponent(),
         )
     }
+
+    // 保持与录音机的入口检查一致，使用显式组件和零查询标志。
+    internal fun querySettingsEntry(
+        query: (action: String, owner: String, activity: String, flags: Long) -> RecorderComponent?,
+    ): RecorderComponent? = query(SETTINGS_ACTION, MONITOR_PACKAGE, SETTINGS_ACTIVITY, 0L)
 
     private fun Context.canConfirmMissingPackage(target: String): Boolean =
         packageName == MODULE_PACKAGE || packageName == target ||
