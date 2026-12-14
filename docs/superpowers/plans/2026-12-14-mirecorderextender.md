@@ -53,8 +53,8 @@
 
 **接口**　输入 `RecorderFacts` 包含包存在性、启用状态、入口解析目标、服务及 Provider 归属、能力观测和诊断版本。输出 `RecorderProbe.check(facts: RecorderFacts): Check` 与 `selectUnique(matches: List<String>): Check`。`Check` 区分通过、待确认、不支持，携带原因和匹配标识，`isReady` 仅表示本项核验通过。
 
-- [ ] 1. 准备隔离的 JDK 17、SDK Platform 37.0 和 Build Tools 36.0.0。使用 [AGP 9.2.1 与 Gradle 9.4.1](https://developer.android.com/build/releases/agp-9-2-0-release-notes)，校验官方 Gradle SHA-256，生成 Wrapper。首选 minSdk 33、compileSdk/targetSdk 37、JVM 17。固定 Kotlin 与同版 Compose 编译插件，使用稳定 BOM 和 JUnit 4.13.2。在无业务实现的工程执行 `./gradlew :app:tasks`，应列出测试与构建任务。
-- [ ] 2. 写 `versionIsDiagnosticOnly`、`missingServiceBlocks`、`timeoutCanRecover` 和 `ambiguousMatchIsRejected`。
+- [x] 1. 准备隔离的 JDK 17、SDK Platform 37.0 和 Build Tools 36.0.0。使用 [AGP 9.2.1 与 Gradle 9.4.1](https://developer.android.com/build/releases/agp-9-2-0-release-notes)，校验官方 Gradle SHA-256，生成 Wrapper。首选 minSdk 33、compileSdk/targetSdk 37、JVM 17。固定 Kotlin 与同版 Compose 编译插件，使用稳定 BOM 和 JUnit 4.13.2。在无业务实现的工程执行 `./gradlew :app:tasks`，应列出测试与构建任务。
+- [x] 2. 写 `versionIsDiagnosticOnly`、`missingServiceBlocks`、`timeoutCanRecover` 和 `ambiguousMatchIsRejected`。
 
 ```kotlin
 assertEquals(pass, checkKnown.copy(version = "unknown").let(RecorderProbe::check))
@@ -65,10 +65,10 @@ assertFalse(selectUnique(listOf("v1", "v2")).isReady)
 assertFalse(selectUnique(emptyList()).isReady)
 ```
 
-- [ ] 3. 执行 `./gradlew :app:testDebugUnitTest --tests '*RecorderProbeTest'`，确认接口未实现导致失败。
-- [ ] 4. 实现上述两个函数和 `RecorderProbe.inspect(context: Context): RecorderFacts`。用 PackageManager 核对设计中的设置入口、`AIRecordService` 和 `com.android.soundrecorder.airecordprovider`，不向录音机发起试录或权限请求。结构检查和 AI 结果分别表示。补 `upgradeAndDowngradeRechecksFacts`，模拟旧版、未知新版、降级后三次检查及入口变更，断言匹配标识不受版本号影响，缺失组件无法沿用旧结果。
-- [ ] 5. 重跑测试和 `./gradlew :app:assembleDebug`，要求测试通过且产生 APK。在开发说明中补入实际工具版本、命令和路径。
-- [ ] 6. 提交本阶段文件，提交说明为 `build: 建立 Android 工程和录音机能力检查`。
+- [x] 3. 执行 `./gradlew :app:testDebugUnitTest --tests '*RecorderProbeTest'`，确认接口未实现导致失败。
+- [x] 4. 实现上述两个函数和 `RecorderProbe.inspect(context: Context): RecorderFacts`。用 PackageManager 核对设计中的设置入口、`AIRecordService` 和 `com.android.soundrecorder.airecordprovider`，不向录音机发起试录或权限请求。结构检查和 AI 结果分别表示。补 `upgradeAndDowngradeRechecksFacts`，模拟旧版、未知新版、降级后三次检查及入口变更，断言匹配标识不受版本号影响，缺失组件无法沿用旧结果。
+- [x] 5. 重跑测试和 `./gradlew :app:assembleDebug`，要求测试通过且产生 APK。在开发说明中补入实际工具版本、命令和路径。
+- [x] 6. 提交本阶段文件，提交说明为 `build: 建立 Android 工程和录音机能力检查`。
 
 ### 任务 2　候选身份和跨进程配置
 
@@ -113,6 +113,8 @@ compose.onNodeWithText("移除已保存，生效待确认").assertIsDisplayed()
 
 ### 任务 4　音频组件列表和原生开关
 
+执行补充已获用户批准。增加 `K/compat/audiomonitor/voip_v1/MonitorReadiness.kt`、共享就绪契约及测试。按设计「双端就绪核验」在完整接收组可用后才响应受保护的专用请求，核对应用与进程、系统调用方、模块构建、事件协议和本轮配置。验证宿主原生调用不受影响、无接收组、错误调用方、错误协议与修订不一致均不提供就绪证明。可在应用构建中启用 BuildConfig。
+
 **文件**　新增 `K/compat/audiomonitor/MonitorAdapter.kt`、`K/compat/audiomonitor/voip_v1/VoipV1.kt`、`K/core/NativeList.kt`、`K/core/SessionGate.kt`、`K/hook/ModuleEntry.kt`、`K/hook/HookGroup.kt`、`M/resources/META-INF/xposed/{java_init.list,module.prop,scope.list}`、`T/compat/MonitorAdapterTest.kt`、`T/core/SessionGateTest.kt`。
 
 **接口**　消费任务 1 的选择函数和任务 2 的只读快照。提供 `mergeNative(base: NativeList, additions: List<NativeEntry>): NativeList`、`SessionGate.decide(event: VoipEvent, eligible: Boolean): Decision`。事件包含用户、包、会话、音源和开始或结束状态，结果区分原生放行、接受扩展、忽略扩展。`ModuleEntry : XposedModule` 用 `onPackageReady` 调用 `MonitorAdapter.install(loader: ClassLoader, group: HookGroup)`。
@@ -134,6 +136,8 @@ assertEquals(Decision.ACCEPT, gate.decide(pairedStopAfterRemoval, false))
 - [ ] 6. 提交 `feat: 扩展原生音频组件列表并隔离会话`。
 
 ### 任务 5　系统框架的 VoIP 事件适配
+
+执行补充已获用户批准。增加 `K/compat/framework/MonitorConnection.kt` 及测试，复用任务 4 就绪契约。系统侧在音频线程外按需核验 Provider 与对端，监听 Binder 死亡，音频路径只读同一构建、协议、有效配置下的内存结果。未就绪、过期回包、失联、配置切换和单侧安装失败禁止新扩展，保留结束配对。验证恢复和旧连接死亡回调不清除新结果。
 
 **文件**　新增 `K/compat/framework/FrameworkAdapter.kt`、`K/compat/framework/hyperos4/AudioEvents.kt`、`K/core/EventPolicy.kt`、`T/compat/FrameworkAdapterTest.kt`、`T/core/EventPolicyTest.kt`。更新 `K/hook/ModuleEntry.kt`。
 
@@ -157,6 +161,8 @@ assertNull(contextAfterThrow)
 - [ ] 6. 提交 `feat: 限定系统 VoIP 事件的应用扩展范围`。
 
 ### 任务 6　安装包、设备验证与开源交付
+
+执行补充已获用户批准。用脱敏证据区分两端加载、就绪核验、配置应用与真实录音。记录单端不可用时的表现和恢复，缺少运行期证据的项目保留待验证。
 
 **文件**　新增 `scripts/check-apk.sh`、`scripts/sign-apk.sh`、`README.md`、`docs/compatibility.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`，更新 `AGENTS.md`、`gradle.properties`、`app/build.gradle.kts` 和 `.gitignore`。待签名包来自 `app/build/outputs/apk/release/app-release-unsigned.apk`，签名密钥和设备原始输出留在仓库外。
 
