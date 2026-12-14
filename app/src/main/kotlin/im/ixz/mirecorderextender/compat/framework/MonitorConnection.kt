@@ -13,7 +13,7 @@ internal class MonitorProof(val verified: Snapshot, val binder: IBinder)
 /** 配置或身份变化立即换代。健康重验在同一代内交接凭据，音频回调不等待串行后台队列。 */
 internal class MonitorConnection(
     private val current: () -> Snapshot,
-    private val probe: (Snapshot, () -> Unit) -> MonitorProof?,
+    private val probe: (Snapshot, () -> Unit, (Snapshot) -> Unit) -> MonitorProof?,
     private val schedule: (Long, () -> Unit) -> Unit,
     private val now: () -> Long,
     private val log: HookLog,
@@ -77,7 +77,9 @@ internal class MonitorConnection(
         val accepted = runCatching {
             val started = now()
             val link = Link(state, refreshing)
-            val proof = probe(state.snapshot, link::invalidate) ?: return@runCatching false
+            val proof = probe(state.snapshot, link::invalidate) { verified ->
+                refreshing?.restrict(verified)
+            } ?: return@runCatching false
             val verified = proof.verified
             if (!active(state) || now() - started > MAX_REPLY_MS || verified.entries.isEmpty() ||
                 verified.revision != state.snapshot.revision || !verified.valid() ||
@@ -103,7 +105,8 @@ internal class MonitorConnection(
     private inner class Link(private val state: Generation, private var previous: Link?) : IBinder.DeathRecipient {
         @Volatile private var dead = false
         private var published = false
-        private lateinit var proof: MonitorProof
+        private lateinit var binder: IBinder
+        @Volatile private var available = Snapshot.EMPTY
         private var refreshAfter = Long.MAX_VALUE
         private val requested = AtomicBoolean()
 
@@ -117,15 +120,22 @@ internal class MonitorConnection(
             // 后台可能已完成交接。只接受同代当前凭据，使用本轮重新核实的安装子集。
             if (!active(state)) return Snapshot.EMPTY
             val live = state.link ?: return Snapshot.EMPTY
-            return if (live.dead) Snapshot.EMPTY else live.proof.verified
+            return if (live.dead) Snapshot.EMPTY else live.available
+        }
+
+        // 串行后台完成身份核验后立即收窄旧凭据。新符合的条目必须等 Provider 和 Binder 均通过。
+        fun restrict(verified: Snapshot) {
+            val old = available
+            available = old.copy(entries = old.entries.filter { it in verified.entries })
         }
 
         fun attach(reply: MonitorProof, started: Long): Boolean {
-            proof = reply
+            binder = reply.binder
+            available = reply.verified
             refreshAfter = started + DEMAND_DELAY_MS
             try {
-                proof.binder.linkToDeath(this, 0)
-                if (!proof.binder.isBinderAlive) return false
+                binder.linkToDeath(this, 0)
+                if (!binder.isBinderAlive) return false
                 synchronized(state) {
                     if (!active(state) || now() - started > MAX_REPLY_MS || dead ||
                         state.link !== previous || previous?.dead == true) return false
@@ -143,7 +153,7 @@ internal class MonitorConnection(
         }
 
         fun detach() {
-            runCatching { proof.binder.unlinkToDeath(this, 0) }
+            runCatching { binder.unlinkToDeath(this, 0) }
         }
 
         override fun binderDied() = invalidate()

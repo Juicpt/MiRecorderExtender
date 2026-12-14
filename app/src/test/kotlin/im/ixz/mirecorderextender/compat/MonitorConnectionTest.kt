@@ -4,6 +4,7 @@ import android.os.IBinder
 import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.MonitorGeneration
 import im.ixz.mirecorderextender.compat.framework.MonitorConnection
 import im.ixz.mirecorderextender.compat.framework.MonitorProof
+import im.ixz.mirecorderextender.compat.framework.verifiedInstallations
 import im.ixz.mirecorderextender.core.AppIdentity
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.hook.HookLog
@@ -48,6 +49,7 @@ class MonitorConnectionTest {
     private val monitor = MonitorGeneration()
     private val invalidations = mutableListOf<() -> Unit>()
     private var onProbe: ((() -> Unit) -> Unit)? = null
+    private var beforeProviderReply: (() -> Unit)? = null
     private var duringRead: (() -> Unit)? = null
     private var afterEnqueue: (() -> Unit)? = null
     private val connection = MonitorConnection(
@@ -57,11 +59,14 @@ class MonitorConnectionTest {
             action?.invoke()
             current
         },
-        probe = { snapshot, revoke ->
+        probe = { snapshot, revoke, restrict ->
             checks++
             invalidations += revoke
             onProbe?.invoke(revoke)
-            prove(snapshot)
+            prove(snapshot)?.also {
+                restrict(it.verified)
+                beforeProviderReply?.invoke()
+            }
         },
         schedule = { delay, run ->
             pending.add { now += delay; run() }
@@ -134,6 +139,44 @@ class MonitorConnectionTest {
         prove = { MonitorProof(remaining, binder) }
         assertEquals(remaining, connection.ready(app.packageName))
         assertEquals(remaining, connection.ready("other.chat"))
+    }
+
+    @Test fun sharedUidIsExcludedBeforeProviderReplyWhileOtherVerifiedAppsStayReady() {
+        val other = app.copy(packageName = "other.chat", uid = 12346)
+        current = current.add(other)
+        dueForRefresh()
+        prove = { snapshot ->
+            val verified = verifiedInstallations(snapshot, { if (it == app.packageName) app else other }) {
+                if (it == app.uid) arrayOf(app.packageName, "shared.chat") else arrayOf(other.packageName)
+            }
+            MonitorProof(verified, binder)
+        }
+        var removed: Snapshot? = null
+        var retained: Snapshot? = null
+        beforeProviderReply = {
+            removed = connection.ready(app.packageName)
+            retained = connection.ready(other.packageName)
+        }
+        val after = connection.ready(app.packageName)
+        assertNull(removed?.find(app))
+        assertEquals(current.find(other), retained?.find(other))
+        assertNull(after.find(app))
+        assertEquals(current.find(other), after.find(other))
+        assertEquals(2, checks)
+    }
+
+    @Test fun newlyQualifiedAppWaitsForTheProviderReply() {
+        val other = app.copy(packageName = "other.chat", uid = 12346)
+        val initial = current
+        current = current.add(other)
+        prove = { MonitorProof(it.copy(entries = initial.entries), binder) }
+        dueForRefresh()
+        prove = { MonitorProof(it, binder) }
+        var observed: Snapshot? = null
+        beforeProviderReply = { observed = connection.ready(other.packageName) }
+        val after = connection.ready(other.packageName)
+        assertEquals(initial.entries, observed?.entries)
+        assertEquals(current, after)
     }
 
     @Test fun failedBinderCheckBlocksRequestsBeforeUnlinking() {

@@ -190,7 +190,7 @@ private class FrameworkSelection(
     }
 
     // 仅在后台、主用户解锁且有候选时访问包管理器和受保护的只读就绪入口。
-    private fun probe(snapshot: Snapshot, revoke: () -> Unit): MonitorProof? {
+    private fun probe(snapshot: Snapshot, revoke: () -> Unit, restrict: (Snapshot) -> Unit): MonitorProof? {
         val context = application.invoke(null) as? Application ?: return null
         if (context.packageName != "android" || context.applicationInfo.uid != Process.SYSTEM_UID ||
             Process.myUserHandle() != UserHandle.getUserHandleForUid(0)) return null
@@ -213,6 +213,7 @@ private class FrameworkSelection(
         if (context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return null
         val pm = context.packageManager
         val verified = verifiedInstallations(snapshot, { installedIdentity(pm, it) }, pm::getPackagesForUid)
+        restrict(verified)
         if (verified.entries.isEmpty() || !Readiness.matchesProvider(pm) || reader.current() !== snapshot) return null
         val reply = context.contentResolver.call(
             Uri.parse("content://${Readiness.AUTHORITY}"), Readiness.METHOD, null, Readiness.request(snapshot, revoke),
