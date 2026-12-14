@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ComponentInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import im.ixz.mirecorderextender.core.Check
 import im.ixz.mirecorderextender.core.Check.Status
 
@@ -94,12 +95,7 @@ object RecorderProbe {
         )
         if (facts.recorderEnabled != true) return facts
 
-        val entry = querySettingsEntry { action, owner, activity, flags ->
-            packages.queryIntentActivities(
-                Intent(action).setClassName(owner, activity),
-                PackageManager.ResolveInfoFlags.of(flags),
-            ).singleOrNull()?.activityInfo?.toRecorderComponent()
-        }
+        val entry = querySettingsEntry(packages::queryIntentActivities)
         val canInspectEntry = entry != null || context.canConfirmMissingPackage(MONITOR_PACKAGE) || queryInstalled {
             packages.getApplicationInfo(MONITOR_PACKAGE, PackageManager.ApplicationInfoFlags.of(0))
         } != null
@@ -117,8 +113,11 @@ object RecorderProbe {
 
     // 保持与录音机的入口检查一致，使用显式组件和零查询标志。
     internal fun querySettingsEntry(
-        query: (action: String, owner: String, activity: String, flags: Long) -> RecorderComponent?,
-    ): RecorderComponent? = query(SETTINGS_ACTION, MONITOR_PACKAGE, SETTINGS_ACTIVITY, 0L)
+        query: (Intent, PackageManager.ResolveInfoFlags) -> List<ResolveInfo>,
+    ): RecorderComponent? = query(
+        Intent(SETTINGS_ACTION).setClassName(MONITOR_PACKAGE, SETTINGS_ACTIVITY),
+        PackageManager.ResolveInfoFlags.of(0),
+    ).singleOrNull()?.activityInfo?.toRecorderComponent()
 
     private fun Context.canConfirmMissingPackage(target: String): Boolean =
         packageName == MODULE_PACKAGE || packageName == target ||

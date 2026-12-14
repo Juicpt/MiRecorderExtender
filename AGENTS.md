@@ -44,7 +44,20 @@ git diff --cached --stat
 "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/debug/app-debug.apk
 ```
 
-本地 Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。单元测试报告为 `app/build/reports/tests/testDebugUnitTest/index.html`，Lint 报告为 `app/build/reports/lint-results-debug.html`。设备测试待实测。
+本地 Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。单元测试报告为 `app/build/reports/tests/testDebugUnitTest/index.html`，Lint 报告为 `app/build/reports/lint-results-debug.html`。
+
+设置入口查询的 Android 回归用例需要 Android 13 或更新版本。将 `MIRECORDER_TEST_ADB_PORT` 和 `MIRECORDER_TEST_EMULATOR` 设为已授权的测试模拟器所用 ADB 端口和序列号。以下命令会安装本地 Debug 构建、测试 APK，并运行指定用例。
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+"$ANDROID_HOME/platform-tools/adb" -P "$MIRECORDER_TEST_ADB_PORT" -s "$MIRECORDER_TEST_EMULATOR" \
+  install -r app/build/outputs/apk/debug/app-debug.apk
+"$ANDROID_HOME/platform-tools/adb" -P "$MIRECORDER_TEST_ADB_PORT" -s "$MIRECORDER_TEST_EMULATOR" \
+  install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+"$ANDROID_HOME/platform-tools/adb" -P "$MIRECORDER_TEST_ADB_PORT" -s "$MIRECORDER_TEST_EMULATOR" \
+  shell am instrument -w -e class im.ixz.mirecorderextender.compat.RecorderEntryTest \
+  im.ixz.mirecorderextender.test/androidx.test.runner.AndroidJUnitRunner
+```
 
 - 只操作用户授权的目标设备。安装、重启或改变设备状态前确认授权范围和影响。录音测试使用经同意的专用会话，不读取已有私人录音，不联系真实联系人。
 - 分别核对列表、原生开关与提示、事件启停、双方声音、保存回放、转写和纪要。缺少证据时写明待实测、失败或已知限制。不得用静态分析、构建成功或模拟测试替代实机结论。

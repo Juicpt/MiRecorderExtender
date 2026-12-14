@@ -92,24 +92,6 @@ class RecorderProbeTest {
     }
 
     @Test
-    fun explicitSettingsEntryWorksWithoutDefaultCategory() {
-        val entry = RecorderProbe.querySettingsEntry { action, owner, activity, flags ->
-            if (action == "miui.intent.action.VOIPRECORD_SETTINGS" &&
-                owner == "com.miui.audiomonitor" &&
-                activity == "com.miui.audiomonitor.VoipRecordSettingsActivity" &&
-                flags == 0L
-            ) {
-                settingsEntry
-            } else {
-                null
-            }
-        }
-
-        val result = RecorderProbe.checkStructure(known.copy(settingsEntry = entry))
-        assertEquals(Check.Status.READY, result.status)
-    }
-
-    @Test
     fun disabledOrMissingRecorderBlocks() {
         val disabled = RecorderProbe.check(known.copy(recorderEnabled = false))
         val missing = RecorderProbe.check(known.copy(packagePresent = false))
