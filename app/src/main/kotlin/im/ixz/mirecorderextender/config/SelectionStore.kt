@@ -99,8 +99,14 @@ class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
 /** 两个 Hook 进程分别持有一个实例。初始化时调用 refresh，回调只读 current。 */
 class SelectionReader(
     private val getRemotePreferences: (String) -> SharedPreferences,
-    private val onChange: (Snapshot) -> Unit = {},
+    private val onReadFailure: () -> Unit,
+    private val onChange: (Snapshot) -> Unit,
 ) : AutoCloseable {
+    constructor(
+        getRemotePreferences: (String) -> SharedPreferences,
+        onChange: (Snapshot) -> Unit = {},
+    ) : this(getRemotePreferences, {}, onChange)
+
     private val store = SelectionStore()
     private val worker = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
     private var prefs: SharedPreferences? = null
@@ -125,10 +131,11 @@ class SelectionReader(
                     runCatching { previousSource?.unregisterOnSharedPreferenceChangeListener(listener) }
                 }
                 source.getString(KEY, null)
-            }.getOrNull()
-            store.load(encoded)
+            }
+            store.load(encoded.getOrNull())
             val next = store.current()
             if (!closed && next != previous) runCatching { onChange(next) }
+            if (!closed && encoded.isFailure) runCatching { onReadFailure() }
         }
     }
 

@@ -19,6 +19,9 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 - `compat/audiomonitor/voip_v1` 以宿主重新生成的数组区分原生名单和上轮合并结果。只在原生设置页确认开关后保存本轮标识，保留厂商接管的开关。接收器转交服务前用 `core/SessionGate.kt` 按原始会话配对。按实际透传顺序记录开始请求，最多保留 128 条。顺序失配或队列溢出时保留已有停止配对，暂停新增扩展直至服务重建，继续观察原生接管。溢出后仍按序核对已记录的请求，直到队首失配或记录耗尽。若命令无法配对，只有本轮服务实际准入且命令返回后活动包吻合时，才按原生优先撤销旧停止权。不得改动原生参数或授权结果。
 - 进程冷启动时，由宿主初始化本机原生名单。音频组件后台仅在本轮有可用候选且能力缓存为空时复用原生只读检查。按宿主实际能力读取 AI 或普通隐私协议，分支不明确时暂停新增。管理页不得代查受限接口。
 - `hook/Readiness.kt` 定义两端共享的受保护请求和回包。仅在后台校验 Provider、模块构建、协议及配置摘要。请求必须带专用非空 `type`，禁止传入原生控制类型。音频端只响应主用户的系统调用。脱敏日志分别记录挂接组启用和返回就绪凭据，仍需单独核对框架端接受回包及真实事件。
+- `compat/framework/FrameworkAdapter.kt` 仅在已核实的设备、系统增量版本和 SDK 上绑定。后台核对用户解锁、安装身份、唯一 UID 归属与 Provider，按完整快照握手。`MonitorConnection.kt` 在配置或相关包变更、Binder 死亡时立即撤销旧结果，只做有界重试。选中应用命中系统普通表时，接收侧仍可能需要就绪核验。系统启动时首次读取远程配置抛错可有界重试，缺键和损坏继续按 `SelectionReader` 的原有规则处理。
+- `compat/framework/hyperos4` 只在原生广播方法的同步调用中处理两次同包查询。普通表未命中、非企业、非 K 歌且来源为 7 时才核实客户端与会话。第二次资格查询沿用本次决定，退出时恢复嵌套上下文。删除或失联后只保留已准入会话的结束配对。两次查询不完整时暂停新扩展，不反优化。分别核对挂接、通过回包、首次实际补齐资格的限频日志，真实收发及录音另行取证。
+- 隐藏的客户端包名和 UID getter 在 `app/src/main/java/im/ixz/mirecorderextender/compat/framework/hyperos4/ClientGetters.java` 绑定。调整编译工具后，用 `dexdump -d` 复核 `invoke-polymorphic` 的参数为单个对象、返回类型分别为字符串与基本类型整数，并运行合成接口测试。
 - 复用平台能力和稳定、持续维护的开源库。引入前核查上游正式发布、维护记录、许可证、体积、传递依赖和权限。集中固定版本，优先复用已有依赖。不要自行维护已有成熟实现的副本。
 - 不绕过授权、企业策略、厂商禁用规则、音源限制或录音提示。不伪造系统事件，不写全局配置，不引入常驻服务。错误时保持原生行为，避免重复调用和影响已开始会话的停止与保存。
 
@@ -47,6 +50,7 @@ git diff --cached --stat
 ./gradlew :app:testDebugUnitTest --tests '*SelectionStoreTest'
 ./gradlew :app:testDebugUnitTest --tests '*AppCatalogTest' :app:assembleDebugAndroidTest
 ./gradlew :app:testDebugUnitTest --tests '*Monitor*Test' --tests '*SessionGateTest'
+./gradlew :app:testDebugUnitTest --tests '*FrameworkAdapterTest' --tests '*EventPolicyTest' --tests '*MonitorConnectionTest' --tests '*SelectionStoreTest'
 ./gradlew :app:test :app:assembleDebug :app:lintDebug
 unzip -p app/build/outputs/apk/debug/app-debug.apk 'META-INF/xposed/*'
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk

@@ -1,0 +1,123 @@
+package im.ixz.mirecorderextender.compat.framework
+
+import android.os.IBinder
+import im.ixz.mirecorderextender.core.Snapshot
+import im.ixz.mirecorderextender.hook.HookLog
+import java.util.concurrent.atomic.AtomicReference
+
+/** verified 仅含已复核安装身份的条目。请求和回包按未过滤的完整配置核验。 */
+internal class MonitorProof(val verified: Snapshot, val binder: IBinder)
+
+/** 每次重验先撤销旧凭据。阻塞操作仅在串行后台队列执行，音频回调不等待队列。 */
+internal class MonitorConnection(
+    private val current: () -> Snapshot,
+    private val probe: (Snapshot) -> MonitorProof?,
+    private val schedule: (Long, () -> Unit) -> Unit,
+    private val now: () -> Long,
+    private val log: HookLog,
+) : AutoCloseable {
+    private class Generation(val snapshot: Snapshot) {
+        @Volatile var link: Link? = null
+        @Volatile var retryAfter = Long.MAX_VALUE
+    }
+
+    private val generation = AtomicReference<Generation?>(Generation(Snapshot.EMPTY))
+
+    fun changed() {
+        while (true) {
+            val previous = generation.get() ?: return
+            if (replace(previous)) return
+        }
+    }
+
+    private fun replace(previous: Generation): Boolean {
+        val next = Generation(current())
+        if (!generation.compareAndSet(previous, next)) return false
+        schedule(0) {
+            previous.link?.detach()
+            if (next.snapshot.entries.isNotEmpty() && next.snapshot.valid()) attempt(next, 0)
+        }
+        return true
+    }
+
+    fun ready(name: String): Snapshot {
+        val state = generation.get() ?: return Snapshot.EMPTY
+        val link = state.link
+        if (!active(state)) return Snapshot.EMPTY
+        if (link != null) return link.verified()
+        if (state.retryAfter != Long.MAX_VALUE && now() >= state.retryAfter &&
+            state.snapshot.entries.any { it.identity.packageName == name }) {
+            replace(state)
+        }
+        return Snapshot.EMPTY
+    }
+
+    private fun active(state: Generation) = current() === state.snapshot && generation.get() === state
+
+    private fun attempt(state: Generation, index: Int) {
+        if (!active(state)) return
+        val accepted = runCatching {
+            val started = now()
+            val proof = probe(state.snapshot) ?: return@runCatching false
+            val verified = proof.verified
+            if (!active(state) || now() - started > MAX_REPLY_MS || verified.entries.isEmpty() ||
+                verified.revision != state.snapshot.revision || !verified.valid() ||
+                !state.snapshot.entries.containsAll(verified.entries)) return@runCatching false
+            Link(state, proof).attach(started)
+        }.getOrDefault(false)
+        if (!active(state)) return
+        if (accepted) {
+            log.info("系统框架已核验音频组件就绪凭据")
+        } else {
+            log.warn("音频组件就绪核验未通过，暂停新增扩展")
+            if (index < RETRIES.size) schedule(RETRIES[index]) { attempt(state, index + 1) }
+            else state.retryAfter = now() + DEMAND_DELAY_MS
+        }
+    }
+
+    private inner class Link(private val state: Generation, private val proof: MonitorProof) : IBinder.DeathRecipient {
+        @Volatile private var dead = false
+
+        fun verified() = if (dead) Snapshot.EMPTY else proof.verified
+
+        fun attach(started: Long): Boolean {
+            var published = false
+            try {
+                proof.binder.linkToDeath(this, 0)
+                if (!proof.binder.isBinderAlive) return false
+                synchronized(this) {
+                    if (dead || !active(state) || now() - started > MAX_REPLY_MS) return false
+                    state.link = this
+                    published = true
+                }
+                return true
+            } finally {
+                if (!published) detach()
+            }
+        }
+
+        fun detach() {
+            runCatching { proof.binder.unlinkToDeath(this, 0) }
+        }
+
+        override fun binderDied() {
+            synchronized(this) {
+                dead = true
+                if (state.link !== this) return
+            }
+            // 旧进程迟到的回调无权撤销已替换的凭据。
+            replace(state)
+        }
+    }
+
+    override fun close() {
+        val previous = generation.getAndSet(null) ?: return
+        schedule(0) { previous.link?.detach() }
+    }
+
+    private companion object {
+        val RETRIES = longArrayOf(500, 2_000, 8_000)
+        const val MAX_REPLY_MS = 5_000L
+        const val DEMAND_DELAY_MS = 10_000L
+    }
+}

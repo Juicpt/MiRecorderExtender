@@ -249,6 +249,45 @@ class SelectionStoreTest {
         assertEquals(removed, controller.state.value.snapshot)
     }
 
+    @Test fun readFailureIsReportedAfterRevocationAndNotForAMissingKey() {
+        val callbacks = LinkedBlockingQueue<String>()
+        var fail = true
+        var value: String? = null
+        val prefs = Proxy.newProxyInstance(
+            javaClass.classLoader, arrayOf(SharedPreferences::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getString" -> {
+                    check(!fail)
+                    value.also { callbacks.add("read") }
+                }
+                "registerOnSharedPreferenceChangeListener", "unregisterOnSharedPreferenceChangeListener" -> null
+                else -> error(method.name)
+            }
+        } as SharedPreferences
+        lateinit var reader: SelectionReader
+        reader = SelectionReader({ prefs }, onReadFailure = {
+            callbacks.add(if (reader.current().entries.isEmpty()) "revoked" else "stale")
+        }) { callbacks.add("changed") }
+        reader.refresh()
+        assertEquals("revoked", callbacks.poll(3, TimeUnit.SECONDS))
+        fail = false
+        reader.refresh()
+        assertEquals("read", callbacks.poll(3, TimeUnit.SECONDS))
+        value = encodeSnapshot(confirmed)
+        reader.refresh()
+        assertEquals("read", callbacks.poll(3, TimeUnit.SECONDS))
+        assertEquals("changed", callbacks.poll(3, TimeUnit.SECONDS))
+        assertEquals(confirmed, reader.current())
+        fail = true
+        reader.refresh()
+        assertEquals("changed", callbacks.poll(3, TimeUnit.SECONDS))
+        assertEquals("revoked", callbacks.poll(3, TimeUnit.SECONDS))
+        reader.close()
+        reader.refresh()
+        assertEquals(Snapshot.EMPTY, reader.current())
+    }
+
     @Test fun readerObservesChangesAndClearWithoutWriting() {
         val changes = LinkedBlockingQueue<Snapshot>()
         var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
