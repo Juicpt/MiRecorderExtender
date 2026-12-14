@@ -4,7 +4,9 @@ import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Parcel
 import android.os.Process
+import android.os.ResultReceiver
 import im.ixz.mirecorderextender.BuildConfig
 import im.ixz.mirecorderextender.config.encodeSnapshot
 import im.ixz.mirecorderextender.core.Snapshot
@@ -37,7 +39,8 @@ internal object Readiness {
     const val AUTHORITY = "com.miui.audiomonitor"
     const val METHOD = "im.ixz.mirecorderextender.receiverReady"
     const val PERMISSION = "miui.permission.ACCESS_AUDIOMONITOR"
-    private const val PROTOCOL = 1 // state 3/1，pkg、sessionId、source 7，主用户
+    private const val PROTOCOL = 2 // 主用户、state 3/1、pkg、sessionId、source 7，支持撤销当前凭据
+    private const val INVALIDATE = "invalidate"
     private const val BINDER = "receiver"
 
     fun tag(snapshot: Snapshot): ReadinessTag? {
@@ -47,7 +50,26 @@ internal object Readiness {
         return ReadinessTag(METHOD, build, PROTOCOL, snapshot.revision, digest.toHexString())
     }
 
-    fun request(snapshot: Snapshot): Bundle = requireNotNull(tag(snapshot)).bundle()
+    fun request(snapshot: Snapshot, revoke: () -> Unit): Bundle {
+        val callback = object : ResultReceiver(null) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                if (resultCode == 0 && resultData == null) runCatching { revoke() }
+            }
+        }
+        // 跨进程仅传平台类型，音频端无需从模块类加载器解析匿名子类。
+        val parcel = Parcel.obtain()
+        return try {
+            callback.writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            requireNotNull(tag(snapshot)).bundle().apply {
+                putParcelable(INVALIDATE, ResultReceiver.CREATOR.createFromParcel(parcel))
+            }
+        } finally {
+            parcel.recycle()
+        }
+    }
+
+    fun invalidation(bundle: Bundle) = bundle.getParcelable(INVALIDATE, ResultReceiver::class.java)
 
     fun parse(bundle: Bundle): ReadinessTag = ReadinessTag(
         requireNotNull(bundle.getString("type")), requireNotNull(bundle.getString("build")),

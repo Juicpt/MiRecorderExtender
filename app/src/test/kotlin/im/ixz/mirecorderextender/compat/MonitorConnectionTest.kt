@@ -1,6 +1,7 @@
 package im.ixz.mirecorderextender.compat
 
 import android.os.IBinder
+import im.ixz.mirecorderextender.compat.audiomonitor.voip_v1.MonitorGeneration
 import im.ixz.mirecorderextender.compat.framework.MonitorConnection
 import im.ixz.mirecorderextender.compat.framework.MonitorProof
 import im.ixz.mirecorderextender.core.AppIdentity
@@ -39,6 +40,9 @@ class MonitorConnectionTest {
         }
     } as IBinder
     private var prove: (Snapshot) -> MonitorProof? = { MonitorProof(it, binder) }
+    private val monitor = MonitorGeneration()
+    private val invalidations = mutableListOf<() -> Unit>()
+    private var onProbe: ((() -> Unit) -> Unit)? = null
     private var duringRead: (() -> Unit)? = null
     private val connection = MonitorConnection(
         current = {
@@ -47,7 +51,12 @@ class MonitorConnectionTest {
             action?.invoke()
             current
         },
-        probe = { checks++; prove(it) },
+        probe = { snapshot, revoke ->
+            checks++
+            invalidations += revoke
+            onProbe?.invoke(revoke)
+            prove(snapshot)
+        },
         schedule = { delay, run -> pending.add { now += delay; run() } },
         now = { now },
         log = HookLog({ now }) { _, _ -> },
@@ -59,6 +68,68 @@ class MonitorConnectionTest {
             check(iterations++ < 20) { "unbounded polling" }
             pending.removeFirst()()
         }
+    }
+
+    @Test fun liveBinderRevocationImmediatelyBlocksThenRearmsTheSameSelection() {
+        monitor.publish(current)
+        onProbe = { revoke -> check(monitor.arm(current, revoke)) }
+        connection.changed()
+        drain()
+        assertTrue(monitor.ready(current))
+        monitor.revoke()
+        assertFalse(monitor.ready(current))
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        monitor.publish(current)
+        assertFalse(monitor.ready(current))
+        drain()
+        assertTrue(monitor.ready(current))
+        assertEquals(current, connection.ready(app.packageName))
+        assertEquals(2, checks)
+    }
+
+    @Test fun revocationBeforeReplyAndOldCallbacksCannotQualifyOrRevokeNewerProof() {
+        onProbe = { it() }
+        connection.changed()
+        drain()
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        assertTrue(checks in 2..5)
+        onProbe = null
+        val old = invalidations.toList()
+        current = current.remove(current.entries.single()).add(app)
+        connection.changed()
+        drain()
+        old.forEach { it() }
+        assertEquals(current, connection.ready(app.packageName))
+        assertTrue(pending.isEmpty())
+    }
+
+    @Test fun lostNoticeAllowsOnlyDemandDrivenBackgroundReprobe() {
+        connection.changed()
+        drain()
+        now += 60_000
+        connection.ready("other.app")
+        assertTrue(pending.isEmpty())
+        repeat(50) { connection.ready(app.packageName) }
+        assertEquals(1, checks)
+        drain()
+        assertEquals(2, checks)
+        assertEquals(current, connection.ready(app.packageName))
+        invalidations.first().invoke()
+        assertTrue(pending.isEmpty())
+        connection.close()
+        drain()
+        invalidations.last().invoke()
+        assertTrue(pending.isEmpty())
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+    }
+
+    @Test fun repeatedRevocationsHaveTheSameBoundAsRepeatedDeaths() {
+        connection.changed()
+        drain()
+        repeat(15) { invalidations.last().invoke(); drain() }
+        assertTrue(checks in 2..5)
+        assertEquals(Snapshot.EMPTY, connection.ready(app.packageName))
+        assertTrue(active.isEmpty())
     }
 
     @Test fun noCheckOnEmptyOrAudioPathAndOnlyBoundedRetryOnDemand() {

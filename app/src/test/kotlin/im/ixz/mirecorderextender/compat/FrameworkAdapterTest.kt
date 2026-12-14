@@ -15,6 +15,7 @@ import im.ixz.mirecorderextender.core.SessionGate
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.core.VoipEvent
 import im.ixz.mirecorderextender.hook.Readiness
+import im.ixz.mirecorderextender.hook.sessionsAbsent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -46,7 +47,10 @@ class FrameworkAdapterTest {
             token = saved
         }
     }
-    private val events = AudioEvents({ framework }, { hits++ }, { failures++ }, caller)
+    private val checks = ArrayDeque<Pair<Set<Int>, (Boolean) -> Unit>>()
+    private val events = AudioEvents({ framework }, { hits++ }, { failures++ }, caller) { ids, done ->
+        checks += ids to done
+    }
     private val start = EventContext(3, app.packageName, app.uid, 21, 7, false, false, false, true, true)
     private val stop = start.copy(state = 1)
 
@@ -302,6 +306,55 @@ class FrameworkAdapterTest {
         assertTrue(send(start.copy(sessionId = 22), native = true))
     }
 
+    @Test fun unknownOrMatchingSessionInActiveRecordingListPreventsRelease() {
+        val ids = setOf(21, 23)
+        assertFalse(sessionsAbsent(ids, sequenceOf(22, 23)))
+        assertFalse(sessionsAbsent(ids, sequenceOf(22, 0)))
+        assertFalse(sessionsAbsent(ids, sequenceOf(-1)))
+        assertFalse(sessionsAbsent(setOf(-1), emptySequence()))
+        assertTrue(sessionsAbsent(ids, sequenceOf(22)))
+        assertTrue(sessionsAbsent(ids, emptySequence()))
+    }
+
+    @Test fun onlyConfirmedAbsenceAfterAConflictReleasesTheLostStop() {
+        assertTrue(send(start))
+        assertFalse(send(start))
+        assertFalse(send(start.copy(clientUid = 12346, sessionId = 22)))
+        assertTrue(checks.isEmpty())
+        assertFalse(send(start.copy(sessionId = 23)))
+        assertFalse(send(start.copy(sessionId = 24)))
+        assertEquals(setOf(21), checks.singleOrNull()?.first)
+        checks.removeFirst().second(false)
+        assertTrue(events.owns(app.packageName))
+        assertFalse(send(start.copy(sessionId = 25)))
+        checks.removeFirst().second(true)
+        assertFalse(events.owns(app.packageName))
+        assertFalse(send(start.copy(sessionId = 25))) // 不补发发生过冲突的请求
+        assertTrue(send(start.copy(sessionId = 26)))
+        assertFalse(send(stop))
+        assertTrue(send(stop.copy(sessionId = 26)))
+    }
+
+    @Test fun oldAbsenceCannotDisplaceANewSessionOrAnInFlightStop() {
+        assertTrue(send(start))
+        assertFalse(send(start.copy(sessionId = 22)))
+        assertEquals(1, checks.size)
+        val previous = checks.removeFirst().second
+        assertTrue(send(stop))
+        assertTrue(send(start.copy(sessionId = 23)))
+        previous(true)
+        assertFalse(send(start.copy(sessionId = 24)))
+        val current = checks.removeFirst().second
+        assertThrows(IllegalStateException::class.java) {
+            events.broadcast({ stop.copy(sessionId = 23) }) {
+                assertEquals(true, events.support(app.packageName) { false })
+                current(true)
+                error("stop failed")
+            }
+        }
+        assertTrue(send(stop.copy(sessionId = 23)))
+    }
+
     @Test fun removedSessionStillEnds() {
         assertTrue(send(start))
         assertFalse(send(start))
@@ -359,7 +412,7 @@ class FrameworkAdapterTest {
         assertEquals(Decision.IGNORE, receiver.decide(voice.copy(sessionId = 23), monitor.ready(selected)))
         assertFalse(monitor.arm(selected))
         val tag = checkNotNull(Readiness.tag(selected))
-        assertFalse(tag.acceptedBy(tag.copy(protocol = 2), true, 1000, "android", true))
+        assertFalse(tag.acceptedBy(tag.copy(protocol = 1), true, 1000, "android", true))
         assertNull(Readiness.tag(removed))
     }
 }

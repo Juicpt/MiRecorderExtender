@@ -9,6 +9,7 @@ import java.security.MessageDigest
 import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -50,6 +51,8 @@ private fun Snapshot.frozen() = copy(entries = Collections.unmodifiableList(entr
 /** 每个进程持有独立实例。仅管理端提供提交函数，读取当前快照无需等待提交或解码。 */
 class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
     @Volatile private var visible = Snapshot.EMPTY
+    private var suspended: Snapshot? = null
+    private var rejectedThrough = 0L
     var needsRebind = false
         private set
 
@@ -58,7 +61,7 @@ class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
     @Synchronized
     fun save(next: Snapshot): Result<Snapshot> = runCatching {
         val write = checkNotNull(commit)
-        check(!needsRebind)
+        check(!needsRebind && suspended == null && rejectedThrough < next.revision)
         val candidate = next.frozen()
         require(candidate.revision == visible.revision + 1 && candidate.valid())
         // commit 抛错或返回 false 时，本服务实例的缓存都不再可信。
@@ -74,8 +77,10 @@ class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
         if (needsRebind) return false
         if (next.revision !in 1 until Long.MAX_VALUE) return invalidate(null)
         if (!next.valid()) return invalidate(next.revision)
-        if (next.revision < visible.revision || next == visible) return false
-        if (next.revision == visible.revision) return invalidate(next.revision)
+        val previous = suspended ?: visible
+        if (next.revision <= rejectedThrough || next.revision < previous.revision || next == visible) return false
+        if (next.revision == previous.revision && next != previous) return invalidate(next.revision)
+        suspended = null
         visible = next.frozen()
         return true
     }
@@ -83,15 +88,27 @@ class SelectionStore(private val commit: ((String) -> Boolean)? = null) {
     @Synchronized
     fun load(value: String?): Boolean {
         if (needsRebind) return false
-        if (value == null) return if (visible == Snapshot.EMPTY) false else invalidate(null)
+        if (value == null) {
+            if (visible === Snapshot.EMPTY && suspended == null && rejectedThrough == 0L) return false
+            return invalidate(null)
+        }
         val next = runCatching { decodeSnapshot(value) }.getOrNull()
         return if (next == null) invalidate(rejectedRevision(value)) else accept(next)
     }
 
-    // 损坏即清空资格，保留最高修订号。无法确认顺序时，须等宿主重建后从可信来源重新加载。
+    // 暂时无法读取时撤销资格。仅允许重新读到完全相同的内容或更新的修订后恢复。
+    @Synchronized
+    internal fun readFailed() {
+        if (visible !== Snapshot.EMPTY) suspended = visible
+        visible = Snapshot.EMPTY
+    }
+
+    // 最高修订号仅作防重放。不能把损坏的配置发布成已确认移除所有候选。
     private fun invalidate(revision: Long?): Boolean {
         if (revision == null) needsRebind = true
-        visible = Snapshot(maxOf(visible.revision, revision ?: 0L), emptyList())
+        rejectedThrough = maxOf(rejectedThrough, (suspended ?: visible).revision, revision ?: 0L)
+        suspended = null
+        visible = Snapshot.EMPTY
         return false
     }
 }
@@ -110,6 +127,9 @@ class SelectionReader(
     private val store = SelectionStore()
     private val worker = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
     private var prefs: SharedPreferences? = null
+    private val retries = longArrayOf(500, 2_000, 8_000)
+    private var failures = 0
+    private var reads = 0L
     @Volatile private var closed = false
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == KEY) refresh()
@@ -121,6 +141,7 @@ class SelectionReader(
         if (closed) return
         worker.launch {
             if (closed) return@launch
+            val attempt = ++reads
             val previous = store.current()
             val encoded = runCatching {
                 val source = getRemotePreferences(GROUP)
@@ -132,10 +153,19 @@ class SelectionReader(
                 }
                 source.getString(KEY, null)
             }
-            store.load(encoded.getOrNull())
+            if (encoded.isFailure) store.readFailed() else {
+                failures = 0
+                store.load(encoded.getOrNull())
+            }
             val next = store.current()
             if (!closed && next != previous) runCatching { onChange(next) }
-            if (!closed && encoded.isFailure) runCatching { onReadFailure() }
+            if (!closed && encoded.isFailure) {
+                runCatching { onReadFailure() }
+                if (failures < retries.size) {
+                    delay(retries[failures++])
+                    if (attempt == reads) refresh()
+                }
+            }
         }
     }
 

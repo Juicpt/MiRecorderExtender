@@ -17,13 +17,18 @@ class SessionGate {
     private val nativeSessions = mutableSetOf<VoipEvent>()
     private val retired = linkedSetOf<VoipEvent>()
     private var uncertain = false
+    private var generation = 0L
 
     @Synchronized
     fun decide(event: VoipEvent, eligible: Boolean): Decision {
         val key = if (event.starting) event else event.copy(starting = true)
-        if (!event.starting && nativeSessions.remove(key.copy(native = true))) return Decision.NATIVE
+        if (!event.starting && nativeSessions.remove(key.copy(native = true))) {
+            generation++
+            return Decision.NATIVE
+        }
         if (event.native) {
             if (event.starting) {
+                generation++ // 同号原生开始也会使正在途中的核验失效。
                 retired -= key.copy(native = false)
                 if (nativeSessions.size < LIMIT) nativeSessions += key else uncertain = true
             }
@@ -38,6 +43,7 @@ class SessionGate {
         }
         if (event.starting && eligible && extension == null && !uncertain &&
             nativeSessions.isEmpty() && key !in retired) {
+            generation++
             extension = key.copy()
             return Decision.ACCEPT
         }
@@ -70,8 +76,27 @@ class SessionGate {
 
     @Synchronized
     fun displaceExtension() {
+        generation++
         extension?.let(::retire)
         extension = null
+    }
+
+    internal class Conflict(val generation: Long, val sessions: Set<Int>)
+
+    @Synchronized
+    internal fun conflict(event: VoipEvent): Conflict? {
+        if (uncertain || event == extension) return null
+        val sessions = nativeSessions.mapTo(mutableSetOf()) { it.sessionId }
+        extension?.let { sessions += it.sessionId }
+        if (sessions.isEmpty() || sessions.any { it <= 0 }) return null
+        return Conflict(generation, sessions)
+    }
+
+    @Synchronized
+    internal fun ended(conflict: Conflict) {
+        if (generation != conflict.generation) return
+        nativeSessions.clear()
+        displaceExtension()
     }
 
     private fun retire(key: VoipEvent) {

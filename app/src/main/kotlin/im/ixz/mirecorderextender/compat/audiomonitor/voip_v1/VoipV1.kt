@@ -30,7 +30,7 @@ internal class VoipV1(
     private val system = host.supportedPackages()
     private val enterprise = host.enterpriseActive()
     private val readiness = MonitorReadiness()
-    private val settings = MonitorSettings(host)
+    private val settings = MonitorSettings(host, system)
     private val selection = MonitorSelection(module::getRemotePreferences, host, readiness.generation, log::warn) { ctx, next ->
         settings.update(ctx, next, redraw = true)
     }
@@ -106,8 +106,11 @@ internal class VoipV1(
                 selection.attach(it)
                 selection.current()
             }.also {
-                if (it != null) log.info("音频组件已核验系统请求并返回就绪凭据")
-                else log.warn("音频组件未就绪或请求不匹配")
+                if (it != null) {
+                    // 包替换会触发系统重验。同一修订也要在后台刷新安装行，校验前旧行不能准入。
+                    selection.prepare()
+                    log.info("音频组件已核验系统请求并返回就绪凭据")
+                } else log.warn("音频组件未就绪或请求不匹配")
             }
         }.onFailure { log.warn("就绪请求核验失败") }.getOrNull()
     }
@@ -158,14 +161,18 @@ internal class VoipV1(
         val selected = selection.current().entries.any { it.identity.packageName == pkg } ||
             (pkg in system && settings.vendorEntry(pkg) != true && context.data().hasMarker(pkg))
         if (state == 3 && selected) settings.ensureVendor(context)
-        if (frameworkPolicy(pkg in system, settings.vendorEntry(pkg), selected, enterprise) == PassThrough.NATIVE) {
-            return if (state == 1 || state == 3) gate.decide(event.copy(native = true), false) else Decision.NATIVE
+        when (frameworkPolicy(pkg in system, settings.vendorEntry(pkg), selected, enterprise)) {
+            PassThrough.NATIVE -> return if (state == 1 || state == 3) {
+                gate.decide(event.copy(native = true), false)
+            } else Decision.NATIVE
+            PassThrough.IGNORE -> return if (state == 1 || state == 3) gate.decide(event, false) else Decision.IGNORE
+            PassThrough.CHECK -> Unit
         }
         if (state != 3 && state != 1) return Decision.IGNORE
         val eligible = state == 3 && event.source == 7 && event.sessionId > 0 && runCatching {
             permits(context, pkg)
         }.onFailure { selection.failed("应用资格核验失败") }.getOrDefault(false)
-        return gate.decide(event, eligible)
+        return commandObserver.decide(event, eligible, selection::checkEnded)
     }
 
     private fun permits(context: Context, pkg: String): Boolean {

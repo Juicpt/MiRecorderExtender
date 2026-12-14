@@ -122,7 +122,7 @@ class SelectionStoreTest {
         assertFalse(reader.read(removed))
         assertEquals(third, reader.current())
         assertFalse(reader.read(Snapshot(2, listOf(first.copy(token = "")))))
-        assertEquals(Snapshot(3, emptyList()), reader.current())
+        assertEquals(Snapshot.EMPTY, reader.current())
         assertFalse(reader.read(third))
         assertTrue(reader.current().entries.isEmpty())
         assertTrue(reader.read(fourth))
@@ -283,9 +283,26 @@ class SelectionStoreTest {
         reader.refresh()
         assertEquals("changed", callbacks.poll(3, TimeUnit.SECONDS))
         assertEquals("revoked", callbacks.poll(3, TimeUnit.SECONDS))
+        fail = false
+        // 使用同一份配置，等待有界自动重读，无须制造新的配置变更。
+        assertEquals("read", callbacks.poll(3, TimeUnit.SECONDS))
+        assertEquals("changed", callbacks.poll(3, TimeUnit.SECONDS))
+        assertEquals(confirmed, reader.current())
         reader.close()
         reader.refresh()
         assertEquals(Snapshot.EMPTY, reader.current())
+    }
+
+    @Test fun temporaryFailureCannotAuthorizeOlderOrConflictingSnapshots() {
+        val store = SelectionStore()
+        val active = removed.add(app)
+        assertTrue(store.accept(active))
+        store.readFailed()
+        assertFalse(store.accept(confirmed))
+        assertFalse(store.accept(removed.add(app)))
+        assertFalse(store.accept(active))
+        assertEquals(Snapshot.EMPTY, store.current())
+        assertTrue(store.accept(active.copy(revision = 4)))
     }
 
     @Test fun readerObservesChangesAndClearWithoutWriting() {
@@ -327,7 +344,7 @@ class SelectionStoreTest {
         assertEquals(readded.copy(revision = 5), changes.poll(3, TimeUnit.SECONDS))
         connected = false
         reader.refresh()
-        assertEquals(Snapshot(5, emptyList()), changes.poll(3, TimeUnit.SECONDS))
+        assertEquals(Snapshot.EMPTY, changes.poll(3, TimeUnit.SECONDS))
         assertTrue(reader.current().entries.isEmpty())
         reader.close()
         assertTrue(reader.current().entries.isEmpty())

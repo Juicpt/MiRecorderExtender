@@ -27,6 +27,7 @@ import im.ixz.mirecorderextender.core.selectUnique
 import im.ixz.mirecorderextender.hook.HookGroup
 import im.ixz.mirecorderextender.hook.HookLog
 import im.ixz.mirecorderextender.hook.Readiness
+import im.ixz.mirecorderextender.hook.recordingsEnded
 import io.github.libxposed.api.XposedInterface.Chain
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Modifier
@@ -74,7 +75,9 @@ internal class FrameworkAdapter(private val module: XposedModule, private val lo
         }
         val host = matches.single { it.first == selected.adapterId }.second
         val selection = FrameworkSelection(module, loader, log)
-        val events = AudioEvents(selection::ready, selection::hit, selection::failed, BinderIdentity)
+        val events = AudioEvents(
+            selection::ready, selection::hit, selection::failed, BinderIdentity, selection::checkEnded,
+        )
         val installed = group.install(listOf({
             val handle = module.hook(host.broadcast).intercept { chain ->
                 if (!group.enabled) chain.proceed()
@@ -109,11 +112,7 @@ internal class FrameworkAdapter(private val module: XposedModule, private val lo
         if (source != 7) return null
         val name = host.packageName(config) ?: return null
         if (!selection.selected(name) && !events.owns(name)) return null
-        if (!host.ordinaryMiss(name)) {
-            // 普通系统名单可能已接管，但接收侧的名单仍需补充。原生资格始终原样返回。
-            if (state == 3) selection.ready(name)
-            return null
-        }
+        if (!host.ordinaryMiss(name)) return null
         return EventContext(
             state, name, host.uid(config), config.clientAudioSessionId, source,
             native = false, enterprise = false, karaoke = false, inBroadcast = true, ordinaryMiss = true,
@@ -133,8 +132,6 @@ private class FrameworkSelection(
     private val reader = SelectionReader(module::getRemotePreferences, ::readFailed) { changed() }
     private val monitor = MonitorConnection(reader::current, ::probe, ::schedule, SystemClock::elapsedRealtime, log)
     private val firstHit = AtomicBoolean()
-    private val initialRetries = longArrayOf(500, 2_000, 8_000)
-    private var failures = 0
     private var observing: Context? = null
     private val packages = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -155,6 +152,11 @@ private class FrameworkSelection(
         return false
     }
 
+    fun checkEnded(sessions: Set<Int>, done: (Boolean) -> Unit) = schedule(0) {
+        val context = runCatching { application.invoke(null) as? Application }.getOrNull()
+        done(recordingsEnded(context, sessions))
+    }
+
     fun hit() {
         if (firstHit.compareAndSet(false, true)) schedule(0) { log.info("系统框架首次补充 VoIP 资格，两次查询和宿主均已返回") }
     }
@@ -170,8 +172,6 @@ private class FrameworkSelection(
 
     private fun readFailed() {
         log.warn("系统框架远程配置读取失败")
-        if (reader.current() !== Snapshot.EMPTY || failures >= initialRetries.size) return
-        schedule(initialRetries[failures++]) { if (reader.current() === Snapshot.EMPTY) reader.refresh() }
     }
 
     private fun changed() {
@@ -190,7 +190,7 @@ private class FrameworkSelection(
     }
 
     // 仅在后台、主用户解锁且有候选时访问包管理器和受保护的只读就绪入口。
-    private fun probe(snapshot: Snapshot): MonitorProof? {
+    private fun probe(snapshot: Snapshot, revoke: () -> Unit): MonitorProof? {
         val context = application.invoke(null) as? Application ?: return null
         if (context.packageName != "android" || context.applicationInfo.uid != Process.SYSTEM_UID ||
             Process.myUserHandle() != UserHandle.getUserHandleForUid(0)) return null
@@ -215,7 +215,7 @@ private class FrameworkSelection(
         val verified = verifiedInstallations(snapshot, { installedIdentity(pm, it) }, pm::getPackagesForUid)
         if (verified.entries.isEmpty() || !Readiness.matchesProvider(pm) || reader.current() !== snapshot) return null
         val reply = context.contentResolver.call(
-            Uri.parse("content://${Readiness.AUTHORITY}"), Readiness.METHOD, null, Readiness.request(snapshot),
+            Uri.parse("content://${Readiness.AUTHORITY}"), Readiness.METHOD, null, Readiness.request(snapshot, revoke),
         )
         return MonitorProof(verified, Readiness.proof(reply, snapshot) ?: return null)
     }

@@ -14,6 +14,7 @@ import im.ixz.mirecorderextender.core.Candidate
 import im.ixz.mirecorderextender.core.NativeEntry
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.hook.Readiness
+import im.ixz.mirecorderextender.hook.recordingsEnded
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -32,7 +33,13 @@ internal data class InstalledRow(val candidate: Candidate, val entry: NativeEntr
     }
 }
 
-internal data class Verified(val snapshot: Snapshot, val rows: Map<String, InstalledRow>)
+internal data class Verified(val snapshot: Snapshot, val rows: Map<String, InstalledRow>) {
+    fun extensions(system: Set<String>, vendor: Set<String>, present: (InstalledRow) -> Boolean) =
+        rows.filter { (pkg, row) ->
+            frameworkPolicy(pkg in system, pkg in vendor, selected = true, enterprise = false) == PassThrough.CHECK &&
+                present(row)
+        }
+}
 
 internal class MonitorSelection(
     preferences: (String) -> SharedPreferences,
@@ -52,6 +59,13 @@ internal class MonitorSelection(
     fun current() = reader.current()
     fun verified() = verified?.takeIf { it.snapshot === current() }
 
+    fun checkEnded(sessions: Set<Int>, done: (Boolean) -> Unit) {
+        worker.launch {
+            val ended = recordingsEnded(application, sessions)
+            main.post { done(ended) }
+        }
+    }
+
     fun attach(context: Context) {
         if (application == null) {
             check(context.packageName == Readiness.AUTHORITY)
@@ -70,7 +84,12 @@ internal class MonitorSelection(
         generation.revoke()
         verified = null
         report(reason)
-        if (retry) main.postDelayed({ prepare(retry = false) }, 500L)
+        if (retry) {
+            val snapshot = current()
+            main.postDelayed({
+                if (snapshot === current() && verified() == null) prepare(retry = false)
+            }, 500L)
+        }
     }
 
     @Synchronized

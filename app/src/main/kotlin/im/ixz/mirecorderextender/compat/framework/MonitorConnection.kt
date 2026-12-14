@@ -4,6 +4,7 @@ import android.os.IBinder
 import im.ixz.mirecorderextender.core.Snapshot
 import im.ixz.mirecorderextender.hook.HookLog
 import im.ixz.mirecorderextender.hook.Readiness
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** verified 仅含已复核安装身份的条目。请求和回包按未过滤的完整配置核验。 */
@@ -12,7 +13,7 @@ internal class MonitorProof(val verified: Snapshot, val binder: IBinder)
 /** 每次重验先撤销旧凭据。阻塞操作仅在串行后台队列执行，音频回调不等待队列。 */
 internal class MonitorConnection(
     private val current: () -> Snapshot,
-    private val probe: (Snapshot) -> MonitorProof?,
+    private val probe: (Snapshot, () -> Unit) -> MonitorProof?,
     private val schedule: (Long, () -> Unit) -> Unit,
     private val now: () -> Long,
     private val log: HookLog,
@@ -48,7 +49,7 @@ internal class MonitorConnection(
                     reconnects <= RETRIES.size -> schedule(RETRIES[reconnects - 1]) { attempt(next, 0) }
                     else -> {
                         next.retryAfter = now() + DEMAND_DELAY_MS
-                        log.warn("音频组件反复退出，暂停自动重连")
+                        log.warn("音频组件凭据反复失效，暂停自动重连")
                     }
                 }
             }
@@ -60,7 +61,7 @@ internal class MonitorConnection(
         val state = generation.get() ?: return Snapshot.EMPTY
         val link = state.link
         if (!active(state)) return Snapshot.EMPTY
-        if (link != null) return link.verified()
+        if (link != null) return link.verified(name)
         if (state.retryAfter != Long.MAX_VALUE && now() >= state.retryAfter &&
             state.snapshot.entries.any { it.identity.packageName == name }) {
             replace(state)
@@ -74,12 +75,13 @@ internal class MonitorConnection(
         if (!active(state)) return
         val accepted = runCatching {
             val started = now()
-            val proof = probe(state.snapshot) ?: return@runCatching false
+            val link = Link(state)
+            val proof = probe(state.snapshot, link::invalidate) ?: return@runCatching false
             val verified = proof.verified
             if (!active(state) || now() - started > MAX_REPLY_MS || verified.entries.isEmpty() ||
                 verified.revision != state.snapshot.revision || !verified.valid() ||
                 !state.snapshot.entries.containsAll(verified.entries)) return@runCatching false
-            Link(state, proof).attach(started)
+            link.attach(proof, started)
         }.getOrDefault(false)
         if (!active(state)) return
         if (accepted) {
@@ -91,12 +93,25 @@ internal class MonitorConnection(
         }
     }
 
-    private inner class Link(private val state: Generation, private val proof: MonitorProof) : IBinder.DeathRecipient {
+    private inner class Link(private val state: Generation) : IBinder.DeathRecipient {
         @Volatile private var dead = false
+        private lateinit var proof: MonitorProof
+        private var refreshAfter = Long.MAX_VALUE
+        private val requested = AtomicBoolean()
 
-        fun verified() = if (dead) Snapshot.EMPTY else proof.verified
+        fun verified(name: String): Snapshot {
+            if (dead) return Snapshot.EMPTY
+            // 撤销通知可能丢失。仅由候选事件请求一次后台复核，接收端始终独立检查本轮确认。
+            if (now() >= refreshAfter && state.snapshot.entries.any { it.identity.packageName == name } &&
+                requested.compareAndSet(false, true)) {
+                schedule(0) { if (active(state)) replace(state) }
+            }
+            return if (dead || !active(state)) Snapshot.EMPTY else proof.verified
+        }
 
-        fun attach(started: Long): Boolean {
+        fun attach(reply: MonitorProof, started: Long): Boolean {
+            proof = reply
+            refreshAfter = started + DEMAND_DELAY_MS
             var published = false
             try {
                 proof.binder.linkToDeath(this, 0)
@@ -116,8 +131,11 @@ internal class MonitorConnection(
             runCatching { proof.binder.unlinkToDeath(this, 0) }
         }
 
-        override fun binderDied() {
+        override fun binderDied() = invalidate()
+
+        fun invalidate() {
             synchronized(this) {
+                if (dead) return
                 dead = true
                 if (state.link !== this) return
             }

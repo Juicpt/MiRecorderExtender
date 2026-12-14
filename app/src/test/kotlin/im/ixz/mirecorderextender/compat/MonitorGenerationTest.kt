@@ -12,13 +12,13 @@ class MonitorGenerationTest {
     private val first = Snapshot.EMPTY.add(app)
     private val second = first.remove(first.entries.single()).add(app)
 
-    @Test fun failedAuthorizationDropsThePreviousAcknowledgement() {
+    @Test fun staleRequestCannotRevokeNewerAuthorization() {
         val state = MonitorGeneration()
         state.publish(first)
-        assertTrue(state.arm(first))
-        assertFalse(state.arm(second))
-        assertFalse(state.ready(first))
-        assertTrue(state.arm(first))
+        state.publish(second)
+        assertTrue(state.arm(second))
+        assertFalse(state.arm(first))
+        assertTrue(state.ready(second))
     }
 
     @Test fun onlyCurrentVerifiedGenerationCanStart() {

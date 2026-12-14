@@ -14,7 +14,54 @@ class MonitorServiceTest {
     private val gate = SessionGate()
     private val start = VoipEvent(0, "example.chat", 41, 7, true)
     private val stop = start.copy(starting = false)
-    private val observation = ServiceObservation(gate) { "example.chat" }
+    private var active: String? = "example.chat"
+    private val observation = ServiceObservation(gate) { active }
+    private val checks = ArrayDeque<Pair<Set<Int>, (Boolean) -> Unit>>()
+
+    private fun tryStart(id: Int) = observation.decide(start.copy(sessionId = id), true) { ids, done ->
+        checks += ids to done
+    }
+
+    @Test fun missingNativeStopCanBeReleasedOnlyWhenHostAndSourceAreIdle() {
+        val native = start.copy(native = true)
+        forward(native)
+        command(true)
+        assertEquals(Decision.IGNORE, tryStart(42))
+        assertEquals(0, checks.size)
+        active = ""
+        assertEquals(Decision.IGNORE, tryStart(43))
+        assertEquals(setOf(41), checks.singleOrNull()?.first)
+        checks.removeFirst().second(false)
+        assertEquals(Decision.IGNORE, tryStart(44))
+        checks.removeFirst().second(true)
+        assertEquals(Decision.ACCEPT, tryStart(45))
+    }
+
+    @Test fun pendingCommandAndResumedServiceProtectPreviousStop() {
+        active = ""
+        forward(start)
+        assertEquals(Decision.IGNORE, tryStart(42))
+        assertEquals(0, checks.size)
+        command(true)
+        assertEquals(Decision.IGNORE, tryStart(43))
+        assertEquals(1, checks.size)
+        active = "example.chat"
+        checks.removeFirst().second(true)
+        assertEquals(Decision.ACCEPT, gate.decide(stop, false))
+    }
+
+    @Test fun nativeReentryWhileReadingInvalidatesIdleResult() {
+        active = ""
+        forward(start.copy(native = true))
+        command(true)
+        assertEquals(Decision.IGNORE, tryStart(42))
+        assertEquals(1, checks.size)
+        forward(start.copy(native = true))
+        command(true)
+        checks.removeFirst().second(true)
+        assertEquals(Decision.IGNORE, tryStart(43))
+        assertEquals(Decision.NATIVE, gate.decide(stop, false))
+    }
 
     private fun forward(event: VoipEvent) {
         val decision = gate.decide(event, true)

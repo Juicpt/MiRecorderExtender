@@ -20,7 +20,7 @@ internal fun SharedPreferences.state(candidate: Candidate, vendor: Boolean): Swi
     return switchState(candidate, getString(pkg, null), getString(MARKER + pkg, null), vendor)
 }
 
-internal class MonitorSettings(private val host: VoipContracts) {
+internal class MonitorSettings(private val host: VoipContracts, private val system: Set<String>) {
     private var page = WeakReference<Any>(null)
     private data class Rows(val snapshot: Snapshot?, val byKey: Map<String, InstalledRow>)
     private var published: Rows? = null
@@ -42,10 +42,8 @@ internal class MonitorSettings(private val host: VoipContracts) {
         check(Looper.myLooper() == Looper.getMainLooper())
         vendor = host.lists.vendorPackages()
         val currentVendor = vendor ?: return
-        val installed = verified?.rows.orEmpty().filterValues { it.present(context.packageManager) }
-        if (verified != null && verified.snapshot.revision > 0) {
-            reconcile(context.data(), installed, currentVendor)
-        }
+        val installed = verified?.extensions(system, currentVendor) { it.present(context.packageManager) }.orEmpty()
+        if (verified != null) reconcile(context.data(), verified.snapshot, installed, currentVendor)
         val merged = host.lists.merge(installed.values.map { it.entry })
         val pairs = merged.keys.zip(merged.packages)
         vendorKeys = pairs.filter { it.second in currentVendor }.map { it.first }.toSet()
@@ -66,29 +64,6 @@ internal class MonitorSettings(private val host: VoipContracts) {
 
     fun includes(row: InstalledRow): Boolean = vendor != null && host.lists.initialized() &&
         published?.byKey?.containsValue(row) == true
-
-    private fun reconcile(data: SharedPreferences, installed: Map<String, InstalledRow>, vendor: Set<String>) {
-        val editor = data.edit()
-        var dirty = false
-        // 仅清理本模块曾经确认的包。厂商接管后的开关值完全由原生维护。
-        for (key in data.all.keys.filter { it.startsWith(MARKER) }) {
-            val pkg = key.removePrefix(MARKER)
-            val row = installed[pkg]
-            if (row != null && data.state(row.candidate, pkg in vendor).isEnabledForCurrentToken) continue
-            editor.remove(key)
-            if (pkg !in vendor && !pkg.startsWith("persist.sys.") && data.getString(pkg, null) == "true") {
-                editor.putString(pkg, "false")
-            }
-            dirty = true
-        }
-        for ((pkg, row) in installed) {
-            if (data.state(row.candidate, pkg in vendor).resetNative) {
-                editor.putString(pkg, "false")
-                dirty = true
-            }
-        }
-        if (dirty) check(editor.commit())
-    }
 
     fun displayedRow(fragment: Any, key: String, selection: MonitorSelection): InstalledRow? {
         val rendered = displayed ?: return null
@@ -112,4 +87,35 @@ internal class MonitorSettings(private val host: VoipContracts) {
             error("保存本轮开关失败")
         }
     }
+}
+
+internal fun reconcile(
+    data: SharedPreferences,
+    snapshot: Snapshot,
+    installed: Map<String, InstalledRow>,
+    vendor: Set<String>,
+) {
+    if (snapshot.revision <= 0) return
+    val selected = snapshot.entries.associateBy { it.identity.packageName }
+    val editor = data.edit()
+    var dirty = false
+    // 仅清理本模块曾经确认的包。厂商接管后的开关值完全由原生维护。
+    for (key in data.all.keys.filter { it.startsWith(MARKER) }) {
+        val pkg = key.removePrefix(MARKER)
+        // 包替换期间可能没有可用行。只有确认移除、换轮或开关已关闭才清理。
+        val candidate = selected[pkg]
+        if (candidate != null && data.state(candidate, pkg in vendor).isEnabledForCurrentToken) continue
+        editor.remove(key)
+        if (pkg !in vendor && !pkg.startsWith("persist.sys.") && data.getString(pkg, null) == "true") {
+            editor.putString(pkg, "false")
+        }
+        dirty = true
+    }
+    for ((pkg, row) in installed) {
+        if (data.state(row.candidate, pkg in vendor).resetNative) {
+            editor.putString(pkg, "false")
+            dirty = true
+        }
+    }
+    if (dirty) check(editor.commit())
 }

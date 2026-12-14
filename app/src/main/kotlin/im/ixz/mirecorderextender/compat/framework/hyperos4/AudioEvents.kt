@@ -40,6 +40,7 @@ internal class AudioEvents(
     private val hit: () -> Unit,
     private val failed: () -> Unit,
     private val identity: CallingIdentity,
+    private val checkEnded: (Set<Int>, (Boolean) -> Unit) -> Unit,
 ) {
     private class Call(val event: EventContext) {
         var queries = 0
@@ -49,6 +50,8 @@ internal class AudioEvents(
         var captured = false
         @Volatile var dispatching = false
         var failedStart = false
+        var delivered = false
+        var checking = false
     }
 
     private val local = ThreadLocal<Call?>()
@@ -142,7 +145,10 @@ internal class AudioEvents(
         val key = VoipEvent(0, event.packageName, event.sessionId, event.source, event.state == 3)
         if (key.starting) {
             val eligible = !incomplete && errors < 3 && policy.allowExtension(event, ready(event.packageName))
-            if (gate.decide(key, eligible) != Decision.ACCEPT) return false
+            if (gate.decide(key, eligible) != Decision.ACCEPT) {
+                if (eligible) checkConflict(event)
+                return false
+            }
             owner = call
             return true
         }
@@ -158,10 +164,27 @@ internal class AudioEvents(
         return true
     }
 
+    // 此时仍在原生录音状态锁内，只入队。冲突请求仍拒绝，不因稍后查到空闲而重放。
+    private fun checkConflict(event: EventContext) {
+        val active = owner ?: return
+        if (stopping || !active.delivered || active.checking || active.event.sessionId == event.sessionId) return
+        active.checking = true
+        checkEnded(setOf(active.event.sessionId)) { ended ->
+            synchronized(this) {
+                active.checking = false
+                if (ended && owner === active && !stopping) {
+                    gate.displaceExtension()
+                    owner = null
+                }
+            }
+        }
+    }
+
     @Synchronized
     private fun finish(call: Call, completed: Boolean) {
         val delivered = completed && call.dispatching
         if (call.event.state == 3) {
+            call.delivered = delivered
             // 第二次查询后宿主就可能同步派发停止。外层迟到返回不得触及后来的 owner。
             if (!delivered && owner === call) call.failedStart = true
         } else {

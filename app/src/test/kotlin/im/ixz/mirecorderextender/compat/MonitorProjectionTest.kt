@@ -24,7 +24,7 @@ class MonitorProjectionTest {
         }
         assertEquals(1, initializations)
         assertEquals(PassThrough.NATIVE, frameworkPolicy(true, vendor?.contains("vendor.app"), true, false))
-        assertEquals(PassThrough.CHECK, frameworkPolicy(true, vendor?.contains("unlisted.app"), true, false))
+        assertEquals(PassThrough.IGNORE, frameworkPolicy(true, vendor?.contains("unlisted.app"), true, false))
         assertEquals(setOf("vendor.app"), fields.vendorPackages { error("initialized twice") })
     }
 
@@ -78,7 +78,8 @@ class MonitorProjectionTest {
     @Test fun vendorListAndFrameworkEligibilityRemainIndependent() {
         assertEquals(PassThrough.NATIVE, frameworkPolicy(true, true, true, false))
         assertEquals(PassThrough.NATIVE, frameworkPolicy(true, false, false, false))
-        assertEquals(PassThrough.CHECK, frameworkPolicy(true, false, true, false))
+        assertEquals(PassThrough.IGNORE, frameworkPolicy(true, false, true, false))
+        assertEquals(PassThrough.IGNORE, frameworkPolicy(true, null, true, false))
         assertEquals(PassThrough.CHECK, frameworkPolicy(false, true, true, false))
         assertEquals(PassThrough.CHECK, frameworkPolicy(false, false, false, false))
         assertEquals(PassThrough.NATIVE, frameworkPolicy(false, false, true, true))

@@ -21,6 +21,26 @@ internal class ServiceObservation(private val gate: SessionGate, private val act
     var accepting = true
         private set
 
+    private var checking = false
+
+    private fun idle() = accepting && pending.isEmpty() && current.get() == null && activePackage() == ""
+
+    fun decide(
+        event: VoipEvent,
+        eligible: Boolean,
+        checkEnded: (Set<Int>, (Boolean) -> Unit) -> Unit,
+    ): Decision {
+        val decision = gate.decide(event, eligible)
+        if (!eligible || decision != Decision.IGNORE || checking || !idle()) return decision
+        val conflict = gate.conflict(event) ?: return decision
+        checking = true
+        checkEnded(conflict.sessions) { ended ->
+            checking = false
+            if (ended && idle()) gate.ended(conflict)
+        }
+        return decision
+    }
+
     fun <T> forward(event: VoipEvent, decision: Decision, proceed: () -> T): T {
         if (!event.starting || !accepting) return proceed()
         val dispatch = gate.dispatch(decision == Decision.NATIVE)

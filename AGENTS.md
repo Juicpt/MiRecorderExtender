@@ -13,14 +13,16 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 - 模块管理页采用 Kotlin 和 Jetpack Compose。原生页面沿用小米的控件。新增候选默认关闭，用户在原生列表主动开启。不得把添加候选当作授权。
 - 管理页只负责配置与状态。共享规则不引用厂商类。录音机检查、音频组件适配、系统框架适配分别维护。系统线程不做磁盘、网络、阻塞式跨进程查询或 DEX 扫描，不初始化 Compose。
 - 应用源码在 `app/src/main`，纯规则在 `app/src/main/kotlin/im/ixz/mirecorderextender/core`。`compat/recorder` 通过 `PackageManager` 读取录音机和音频组件的安装声明。结构检查通过表示可以尝试，AI 能力以宿主观测为准。
-- `config/XposedConnection.kt` 负责模块端绑定和后台串行提交。只写 `selection` 组的 `snapshot`，提交失败后保留确认值，等待新绑定。作用域和写入结果均不能证明 Hook 生效。两个宿主分别持有 `config/SelectionStore.kt` 中的 `SelectionReader`，初始化调用 `refresh()`，事件路径只读 `current()`。后台用 `installedIdentity` 核对本次安装，原生开关的本轮标识只由音频组件维护。
+- `config/XposedConnection.kt` 负责模块端绑定和后台串行提交。只写 `selection` 组的 `snapshot`，提交失败后保留确认值，等待新绑定。作用域和写入结果均不能证明 Hook 生效。两个宿主分别持有 `config/SelectionStore.kt` 中的 `SelectionReader`，初始化调用 `refresh()`，事件路径只读 `current()`。后台用 `installedIdentity` 核对本次安装，原生开关的本轮标识只由音频组件维护。读取异常时立即暂停，后台有界重读。损坏时仅在内部保留最高修订号，禁止将其当成确认移除。包替换时缺少可用行也要保留同一轮开关，待安装身份重新核实后再准入。
 - `ui/MainActivity.kt` 恢复前台时刷新连接和应用目录。`ui/AppCatalog.kt` 在后台按主用户安装身份核对候选，管理页使用 `QUERY_ALL_PACKAGES` 才能按名称或包名搜索未知且无桌面入口的应用。清单仅在本地处理，图标按需异步加载。原生配置只读，名单不可见时由音频组件最终去重。确认添加前再核对身份及原生名单，界面只显示连接层确认的快照。
 - `hook/ModuleEntry.kt` 分发宿主回调，`HookGroup.kt` 在整组安装完成后启用。现代模块声明在 `app/src/main/resources/META-INF/xposed`。检查 APK 中的入口类、API 102 和静态作用域 `system`、`com.miui.audiomonitor`。不得给系统进程引入界面或管理端依赖。
 - `compat/audiomonitor/voip_v1` 以宿主重新生成的数组区分原生名单和上轮合并结果。只在原生设置页确认开关后保存本轮标识，保留厂商接管的开关。接收器转交服务前用 `core/SessionGate.kt` 按原始会话配对。按实际透传顺序记录开始请求，最多保留 128 条。顺序失配或队列溢出时保留已有停止配对，暂停新增扩展直至服务重建，继续观察原生接管。溢出后仍按序核对已记录的请求，直到队首失配或记录耗尽。若命令无法配对，只有本轮服务实际准入且命令返回后活动包吻合时，才按原生优先撤销旧停止权。不得改动原生参数或授权结果。
 - 进程冷启动时，由宿主初始化本机原生名单。音频组件后台仅在本轮有可用候选且能力缓存为空时复用原生只读检查。按宿主实际能力读取 AI 或普通隐私协议，分支不明确时暂停新增。管理页不得代查受限接口。
 - `hook/Readiness.kt` 定义两端共享的受保护请求和回包。仅在后台校验 Provider、模块构建、协议及配置摘要。请求必须带专用非空 `type`，禁止传入原生控制类型。音频端只响应主用户的系统调用。脱敏日志分别记录挂接组启用和返回就绪凭据，仍需单独核对框架端接受回包及真实事件。
-- `compat/framework/FrameworkAdapter.kt` 仅在已核实的设备、系统增量版本和 SDK 上绑定。后台核对用户解锁、安装身份、唯一 UID 归属与 Provider，按完整快照握手。`MonitorConnection.kt` 在配置或相关包变更、Binder 死亡时立即撤销旧结果，只做有界重试。选中应用命中系统普通表时，接收侧仍可能需要就绪核验。系统启动时首次读取远程配置抛错可有界重试，缺键和损坏继续按 `SelectionReader` 的原有规则处理。
+- `compat/framework/FrameworkAdapter.kt` 仅在已核实的设备、系统增量版本和 SDK 上绑定。后台核对用户解锁、安装身份、唯一 UID 归属与 Provider，按完整快照握手。`MonitorConnection.kt` 在配置或相关包变更、Binder 死亡时立即撤销旧结果，只做有界重试。系统普通表命中时原生广播缺少客户端 UID，音频组件不为这类包新增条目或补充授权。厂商已支持的条目仍按原生处理。
+- 就绪协议 2 的受保护请求附带平台 `ResultReceiver`，通过验证才保留。接收端撤销时先在本地拒绝新会话，再异步发送无载荷通知。通知只撤销本次凭据，重试沿用 Binder 死亡的有界退避。若通知丢失，候选事件可触发限频后台重验，不轮询或重放。使用 `ReadinessParcelTest` 复核平台类型和参数边界。
 - `compat/framework/hyperos4` 只在原生广播方法的同步调用中处理两次同包查询。普通表未命中、非企业、非 K 歌且来源为 7 时才核实客户端与会话。第二次资格查询沿用本次决定，退出时恢复嵌套上下文。删除或失联后只保留已准入会话的结束配对。两次查询不完整时暂停新扩展，不反优化。分别核对挂接、通过回包、首次实际补齐资格的限频日志，真实收发及录音另行取证。
+- 缺失停止时，只有新的合格请求与在途配对冲突才异步调用 `hook/RecordingActivity.kt`。两个 UID 1000 宿主只比较已跟踪的会话号，禁止在系统录音锁内同步查询。仅在确认原会话已不活跃且配对未变时释放，接收侧还须无在途命令且服务空闲。结果未知时保留原停止权，禁止按超时清理或补发请求。
 - 首次补充资格前，保存 Binder 原始调用身份后立即恢复，期间禁止业务或跨进程操作。宿主方法退出时再次恢复原值，覆盖第二次查询缺失及抛错。第二次查询后允许本会话停止重入，外层迟到返回不得操作新会话。包变更按包名和 UID 撤销就绪，反复死亡的 Binder 不得无限重连。
 - 隐藏的客户端包名和 UID getter 在 `app/src/main/java/im/ixz/mirecorderextender/compat/framework/hyperos4/ClientGetters.java` 绑定。调整编译工具后，用 `dexdump -d` 复核 `invoke-polymorphic` 的参数为单个对象、返回类型分别为字符串与基本类型整数，并运行合成接口测试。
 - 复用平台能力和稳定、持续维护的开源库。引入前核查上游正式发布、维护记录、许可证、体积、传递依赖和权限。集中固定版本，优先复用已有依赖。不要自行维护已有成熟实现的副本。

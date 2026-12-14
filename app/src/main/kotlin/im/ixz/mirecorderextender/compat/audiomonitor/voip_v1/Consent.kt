@@ -26,10 +26,15 @@ internal data class StartChecks(
         serviceIdle && structureReady && installed == candidate.identity
 }
 
-internal enum class PassThrough { NATIVE, CHECK }
+internal enum class PassThrough { NATIVE, CHECK, IGNORE }
 
 internal fun frameworkPolicy(system: Boolean, vendor: Boolean?, selected: Boolean, enterprise: Boolean) =
-    if (enterprise || (system && (vendor == true || !selected))) PassThrough.NATIVE else PassThrough.CHECK
+    when {
+        enterprise || (system && (vendor == true || !selected)) -> PassThrough.NATIVE
+        // 系统原生广播不带客户端 UID，无法把该会话归给本轮主用户候选。
+        system -> PassThrough.IGNORE
+        else -> PassThrough.CHECK
+    }
 
 internal fun privacyAgreed(region: String, ai: Boolean?, value: (String) -> String?): Boolean {
     // 其他地区由原生对话框逐次确认，不能用国内版的历史开关代替。
