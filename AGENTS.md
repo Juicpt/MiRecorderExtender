@@ -56,8 +56,12 @@ git diff --cached --stat
 ./gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
 bash scripts/check-apk.sh app/build/outputs/apk/debug/app-debug.apk
 bash scripts/test-apk.sh
+bash scripts/test-release.sh
 ./gradlew :app:assembleRelease -PreleaseChannel=stable
 bash scripts/test-apk.sh stable
+bash scripts/test-release.sh stable
+for script in scripts/*.sh; do bash -n "$script" || exit 1; done
+actionlint .github/workflows/android.yml
 unzip -p app/build/outputs/apk/debug/app-debug.apk 'META-INF/xposed/*'
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions app/build/outputs/apk/debug/app-debug.apk
@@ -76,6 +80,10 @@ bash scripts/check-apk.sh "$OUTPUT_APK"
 ```
 
 CI 签名与验签步骤均需从同一受信任提交检出两个脚本和固定指纹文件。在临时目录运行隔离测试时，仅给脚本副本配套一次性证书指纹，并核对仓库脚本拒绝同一密钥和指纹组合。不要修改仓库指纹来测试。
+
+发版工作流、权限和恢复步骤见[维护者说明](docs/releasing.md)。`scripts/test-release.sh` 另需 `jq`、系统 Python 3 的 PyYAML、完整历史及与当前 HEAD 和所选渠道一致的本地 APK，使用隔离的 Git 仓库和模拟 `gh`。它不接触远端或真实密钥。先在默认测试版执行，再构建正式版并加 `stable` 复核。改动工作流时核对所有 Action 的官方发布、完整 SHA、输入参数和权限，参照维护者说明处理旧版 actionlint 对 `queue` 的单项误报。
+
+由 `scripts/release-channel.sh` 绑定 GitHub 事件、检出提交和 `origin/master` 第一父链。`scripts/check-release.sh` 重算版本并验签。`scripts/publish-release.sh` 在签名前只读预检，创建标签或草稿前及草稿转正前复查两个渠道的全部已发布记录。新版本码必须高于两渠道共同最高码，测试版和正式版的基础版本均不得回退，正式版还要高于上个正式版。旧测试版不得占用新标签，同标签重跑只允许已发布的相同提交及相同附件幂等跳过。不要覆盖、删除冲突记录或强制安装旧包。
 
 设置入口和 Compose 回归用例需要 Android 13 或更新版本。将 `MIRECORDER_TEST_ADB_PORT` 和 `MIRECORDER_TEST_EMULATOR` 设为已授权的测试模拟器所用 ADB 端口和序列号。以下命令会安装本地 Debug 构建、测试 APK，并运行全部 instrumentation 用例。
 

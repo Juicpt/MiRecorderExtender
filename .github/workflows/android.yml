@@ -1,0 +1,177 @@
+name: Android
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# 两渠道从构建起排队，普通 CI 独立。不要取消前一笔 master 推送。
+concurrency:
+  group: >-
+    ${{ github.event_name == 'push' && !github.event.deleted &&
+        (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) &&
+        'android-release' || format('android-ci-{0}', github.run_id) }}
+  queue: max
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      channel: ${{ steps.event.outputs.channel }}
+      code: ${{ steps.event.outputs.code }}
+      version: ${{ steps.event.outputs.version }}
+      tag: ${{ steps.event.outputs.tag }}
+      unsigned: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 核实事件、提交和完整历史
+        id: event
+        run: bash scripts/release-channel.sh "$GITHUB_EVENT_PATH" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          validate-wrappers: true
+          cache-disabled: true
+      - name: 构建及隔离校验
+        env:
+          CHANNEL: ${{ steps.event.outputs.channel == 'stable' && 'stable' || 'test' }}
+        run: |
+          test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          ./gradlew clean :app:test :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease -PreleaseChannel="$CHANNEL"
+          bash scripts/test-apk.sh "$CHANNEL"
+          bash scripts/test-release.sh "$CHANNEL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: reports-${{ github.run_attempt }}
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.*
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: >-
+          github.event_name == 'push' && !github.event.deleted && github.event.after == github.sha &&
+          ((github.ref == 'refs/heads/master' && steps.event.outputs.channel == 'test') ||
+           (github.event.created && startsWith(github.ref, 'refs/tags/v') && steps.event.outputs.channel == 'stable'))
+        with:
+          name: unsigned-${{ github.run_attempt }}
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: >-
+      github.event_name == 'push' && !github.event.deleted && github.event.after == github.sha &&
+      ((github.ref == 'refs/heads/master' && needs.build.outputs.channel == 'test') ||
+       (github.event.created && startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.channel == 'stable'))
+    runs-on: ubuntu-24.04
+    environment: release
+    outputs:
+      ready: ${{ steps.gate.outputs.publish }}
+      signed: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '17'
+      - name: 核实本次构建的产物 ID
+        env:
+          ARTIFACT: ${{ needs.build.outputs.unsigned }}
+        run: '[[ "$ARTIFACT" =~ ^[0-9]+$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.unsigned }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/unsigned
+          digest-mismatch: error
+      - name: 签名前检查两渠道的历史与目标
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.build.outputs.channel }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          test -s "$RUNNER_TEMP/unsigned/app-release-unsigned.apk"
+          bash scripts/publish-release.sh --preflight "$CHANNEL" "$TAG" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: 长期证书签名
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RELEASE_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
+          EXPECTED_VERSION_CODE: ${{ needs.build.outputs.code }}
+          EXPECTED_VERSION_NAME: ${{ needs.build.outputs.version }}
+        run: bash scripts/sign-apk.sh "$RUNNER_TEMP/unsigned/app-release-unsigned.apk" "$RUNNER_TEMP/signed.apk"
+      - name: 复核签名及事件版本
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          CHANNEL: ${{ needs.build.outputs.channel }}
+        run: bash scripts/check-release.sh "$CHANNEL" "$GITHUB_SHA" "$RUNNER_TEMP/signed.apk" "$(cat scripts/release-cert.sha256)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: steps.gate.outputs.publish == 'true'
+        with:
+          name: signed-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/signed.apk
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [build, sign]
+    if: >-
+      github.event_name == 'push' && !github.event.deleted && github.event.after == github.sha &&
+      needs.sign.outputs.ready == 'true' &&
+      ((github.ref == 'refs/heads/master' && needs.build.outputs.channel == 'test') ||
+       (github.event.created && startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.channel == 'stable'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: corretto
+          java-version: '17'
+      - name: 核实本次签名的产物 ID
+        env:
+          ARTIFACT: ${{ needs.sign.outputs.signed }}
+        run: '[[ "$ARTIFACT" =~ ^[0-9]+$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.signed }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/signed
+          digest-mismatch: error
+      - name: 复核历史、草稿和附件后发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.build.outputs.channel }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: bash scripts/publish-release.sh "$CHANNEL" "$TAG" "$GITHUB_SHA" "$RUNNER_TEMP/signed/signed.apk"

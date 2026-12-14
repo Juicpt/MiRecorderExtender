@@ -4,6 +4,12 @@
 
 **使用前请先看[兼容性记录](docs/compatibility.md)。** 当前以同机飞书对照 Lark。已在目标手机确认两个宿主加载并完成就绪核验。真实通话触发、双方声音、保存、转写和纪要仍待实测。请先取得所有参与者同意，再使用录音功能。
 
+## 下载与升级
+
+发布后，从项目 GitHub 仓库的 **Releases** 进入。正式版在 **Latest** 或 `vX.Y.Z` 下。测试版在完整列表中标为 **Pre-release**，标签为 `test-版本码-短提交号`。从同一版本的 **Assets** 下载 `MiRecorderExtender-*.apk` 和同名 `.apk.sha256`，按下文校验。若尚无发布记录，请勿使用 Actions 中间产物。
+
+两种渠道都用同一应用 ID 和长期签名。**只覆盖安装版本码更高、基础版本不低于当前版本的包**，即使从测试版切到正式版也一样。若最新测试版的版本码高于 Latest，请等待更新的正式版。签名冲突或降级被拒时保留现有安装和数据，不要卸载重装或强制降级。更新后按框架要求重启并复核两处作用域与原生开关。
+
 ## 安装与启用
 
 1. 检查手机主用户是否已有小米「AI 录音纪要」，以及能访问系统框架、支持现代 Xposed API 102 和远程配置的 LSPosed。管理页最低要求 Android 13，系统事件适配仅限[已核实的系统构建](docs/compatibility.md#原机基线)。
@@ -30,14 +36,15 @@
 9f1b8381633aa3f45cf78fa4409211ae87c5cc3826b15e27ff4e818c707413d4
 ```
 
-可以用 Android Build Tools 的 [apksigner](https://developer.android.com/tools/apksigner) 核实签名，再单独比对文件摘要。以下命令假设 APK 位于当前目录，文件名为 `MiRecorderExtender.apk`。
+将下载的两个文件保留原名，放在单独目录，运行以下命令。确认文件校验结果为 `OK`，再用 Android Build Tools 的 [apksigner](https://developer.android.com/tools/apksigner) 确认签名有效、只有一个签名证书且 SHA-256 与上方指纹相同。检查 `aapt` 首行的包名、版本码和版本名。
 
 ```sh
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs MiRecorderExtender.apk
-sha256sum MiRecorderExtender.apk
+sha256sum -c MiRecorderExtender-*.apk.sha256
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs MiRecorderExtender-*.apk
+"$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging MiRecorderExtender-*.apk | head -1
 ```
 
-在项目根目录还可运行 `bash scripts/check-apk.sh MiRecorderExtender.apk`。默认允许检查本地 Debug，**不可将 Debug、未签名包或临时签名包用于用户安装**。核对发布产物时，使用发布记录中的实际版本名和版本码设置 `EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`，并设置 `REQUIRE_RELEASE=1`，脚本会拒绝可调试包和版本不符的包。Release 验签始终核对[仓库固定的公开指纹](scripts/release-cert.sha256)，无需提供密钥或设置指纹变量。
+在项目根目录还可运行 `bash scripts/check-apk.sh <APK路径>`。默认允许检查本地 Debug，**不可将 Debug、未签名包或临时签名包用于用户安装**。核对发布产物时，使用发布记录中的实际版本名和版本码设置 `EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`，并设置 `REQUIRE_RELEASE=1`，脚本会拒绝可调试包和版本不符的包。Release 验签始终核对[仓库固定的公开指纹](scripts/release-cert.sha256)，无需提供密钥或设置指纹变量。
 
 ## 从源码构建
 
@@ -51,11 +58,11 @@ bash scripts/test-apk.sh
 
 待签名 Release 位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。使用 R8 和资源压缩，构建时不读发布密钥。设 `N` 为 `git rev-list --first-parent --count HEAD` 的结果，基础版本 `X.Y.Z` 取自 [gradle.properties](gradle.properties)。默认构建测试版，版本码为 `2N`、版本名为 `X.Y.Z-test.<2N>`。同提交运行 `./gradlew :app:assembleRelease -PreleaseChannel=stable` 会生成版本码 `2N+1`、版本名 `X.Y.Z` 的正式版构建，覆盖前一个未签名文件。用 `bash scripts/test-apk.sh stable` 进行正式版隔离验证。
 
-隔离测试自行生成一次性证书并清理。长期签名仅由维护者在受控环境中完成，参见[开发与验证约定](AGENTS.md#验证与交付)。本地构建或通过检查不会发布版本。
+隔离测试自行生成一次性证书并清理。长期签名仅由维护者在受控环境中完成，参见[发版与恢复说明](docs/releasing.md)。本地构建或通过检查不会发布版本。
 
 ## 隐私与许可
 
-为了按名称或包名搜索未知且无桌面入口的应用，管理页需要 `QUERY_ALL_PACKAGES`，应用目录仅在本机处理。另有 AndroidX 自动添加的本包签名级动态接收器权限。模块通过 LSPosed 保存候选包名、安装身份和本轮添加标识，音频组件另行维护本轮开关确认记录。两端核验只传递配置摘要和必要的版本信息。
+为了按名称或包名搜索未知且无桌面入口的应用，管理页需要 `QUERY_ALL_PACKAGES`，应用目录仅在本机处理。另有 AndroidX 自动添加的本包签名级动态接收器权限。模块通过 LSPosed 保存候选包名、安装身份和本轮添加标识，音频组件另行维护本轮开关确认记录。两端就绪核验不传递应用清单。除配置摘要、必要的版本和应答信息外，回包携带用于监听对端存活的 Binder 引用。
 
 模块不申请麦克风、联网、存储、通知或 root 权限，不注册常驻服务，不读取已有录音，不直接调用云服务。小米原生录音和 AI 服务仍按各自的授权及隐私设置处理数据。
 

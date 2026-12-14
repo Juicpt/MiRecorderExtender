@@ -1,0 +1,5 @@
+# actionlint 1.7.12 尚未识别 GitHub 的 queue。升级后移除此单条兼容规则。
+paths:
+  .github/workflows/android.yml:
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section[.] expected one of "cancel-in-progress", "group"$'
