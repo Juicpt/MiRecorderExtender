@@ -9,7 +9,13 @@ umask 077
 export -n ANDROID_KEYSTORE_BASE64 ANDROID_STORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
 export REQUIRE_RELEASE=1
 tools=${ANDROID_HOME:?}/build-tools/36.0.0
-check=$(dirname "$0")/check-apk.sh
+script_dir=$(dirname -- "$(realpath -- "$0")")
+check=$script_dir/check-apk.sh
+pinned=$(<"$script_dir/release-cert.sha256")
+[[ $pinned =~ ^[0-9a-f]{64}$ && $pinned == "${RELEASE_CERT_SHA256,,}" ]] || {
+    echo "发布环境与仓库证书指纹不符" >&2
+    exit 1
+}
 [[ ! -e $2 && ! -L $2 ]] || { echo "输出已存在" >&2; exit 1; }
 
 temp=$(mktemp -d)
@@ -24,7 +30,7 @@ fingerprint=$(
     ANDROID_STORE_PASSWORD="$ANDROID_STORE_PASSWORD" keytool -exportcert -keystore "$temp/keys" \
         -storepass:env ANDROID_STORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" | sha256sum | cut -d' ' -f1
 )
-[[ $fingerprint == "${RELEASE_CERT_SHA256,,}" ]] || { echo "签名证书 SHA-256 不符" >&2; exit 1; }
+[[ $fingerprint == "$pinned" ]] || { echo "签名证书 SHA-256 不符" >&2; exit 1; }
 
 ANDROID_STORE_PASSWORD="$ANDROID_STORE_PASSWORD" ANDROID_KEY_PASSWORD="$ANDROID_KEY_PASSWORD" \
     "$tools/apksigner" sign --ks "$temp/keys" --ks-key-alias "$ANDROID_KEY_ALIAS" \

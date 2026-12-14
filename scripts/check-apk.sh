@@ -3,7 +3,8 @@
 set -euo pipefail
 unset ANDROID_KEYSTORE_BASE64 ANDROID_STORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
 export LC_ALL=C
-python3 - "$@" <<'PY'
+script_dir=$(dirname -- "$(realpath -- "$0")")
+python3 - "$script_dir/release-cert.sha256" "$@" <<'PY'
 import hashlib
 import os
 import pathlib
@@ -18,7 +19,11 @@ def require(condition, message):
         sys.exit(f"APK 检查失败，{message}")
 
 
-args = sys.argv[1:]
+pinned = pathlib.Path(sys.argv[1]).read_text(encoding="ascii").rstrip("\n")
+require(re.fullmatch("[0-9a-f]{64}", pinned), "仓库证书指纹格式不符")
+if "RELEASE_CERT_SHA256" in os.environ:
+    require(os.environ["RELEASE_CERT_SHA256"].lower() == pinned, "发布环境与仓库证书指纹不符")
+args = sys.argv[2:]
 unsigned = args[:1] == ["--unsigned"]
 if unsigned:
     args.pop(0)
@@ -119,8 +124,7 @@ else:
     fingerprints = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]{64})$", verify.stdout, re.M)
     require(len(fingerprints) == 1, "签名证书数量不符")
     if not debug or "RELEASE_CERT_SHA256" in os.environ:
-        pinned = os.environ.get("RELEASE_CERT_SHA256", "9f1b8381633aa3f45cf78fa4409211ae87c5cc3826b15e27ff4e818c707413d4")
-        require(fingerprints[0] == pinned.lower(), "证书 SHA-256 不符")
+        require(fingerprints[0] == pinned, "证书 SHA-256 不符")
     print(f"证书 SHA-256 {fingerprints[0]}")
     print(f"APK SHA-256 {hashlib.sha256(apk.read_bytes()).hexdigest()}")
 PY

@@ -85,25 +85,34 @@ ANDROID_KEYSTORE_BASE64=$(base64 -w0 "$work/key.p12")
 RELEASE_CERT_SHA256=$(keytool -exportcert -alias fixture -keystore "$work/key.p12" \
     -storepass:env ANDROID_STORE_PASSWORD | sha256sum | cut -d' ' -f1)
 export ANDROID_KEYSTORE_BASE64 RELEASE_CERT_SHA256
-reject versionCode env EXPECTED_VERSION_CODE=1 bash scripts/sign-apk.sh "$release" "$work/rejected.apk"
-reject versionName env EXPECTED_VERSION_NAME=invalid bash scripts/sign-apk.sh "$release" "$work/rejected.apk"
-reject debuggable bash scripts/sign-apk.sh "$debug" "$work/rejected.apk"
-reject '证书' env RELEASE_CERT_SHA256="$(printf '%064d' 0)" bash scripts/sign-apk.sh "$release" "$work/rejected.apk"
+# 只给临时脚本副本配置一次性证书，仓库脚本必须拒绝配套误填的密钥和指纹。
+cp scripts/sign-apk.sh scripts/check-apk.sh "$work/"
+printf '%s\n' "$RELEASE_CERT_SHA256" >"$work/release-cert.sha256"
+bash "$work/sign-apk.sh" "$release" "$work/out.apk"
+failures=0
+(reject '证书' bash scripts/sign-apk.sh "$release" "$work/rejected.apk") || failures=1
+(reject '证书' bash scripts/check-apk.sh "$work/out.apk") || failures=1
+test "$failures" = 0
+reject '证书' env -u RELEASE_CERT_SHA256 bash scripts/check-apk.sh "$work/out.apk"
+reject '证书' env RELEASE_CERT_SHA256="$(cat scripts/release-cert.sha256)" bash scripts/sign-apk.sh "$release" "$work/rejected.apk"
+reject versionCode env EXPECTED_VERSION_CODE=1 bash "$work/sign-apk.sh" "$release" "$work/rejected.apk"
+reject versionName env EXPECTED_VERSION_NAME=invalid bash "$work/sign-apk.sh" "$release" "$work/rejected.apk"
+reject debuggable bash "$work/sign-apk.sh" "$debug" "$work/rejected.apk"
+reject '证书' env RELEASE_CERT_SHA256="$(printf '%064d' 0)" bash "$work/sign-apk.sh" "$release" "$work/rejected.apk"
+reject '证书' env RELEASE_CERT_SHA256="$(printf '%064d' 0)" bash "$work/check-apk.sh" "$work/out.apk"
 test ! -e "$work/rejected.apk"
-bash scripts/sign-apk.sh "$release" "$work/out.apk"
-bash scripts/check-apk.sh "$work/out.apk" >"$work/verified"
+env -u RELEASE_CERT_SHA256 bash "$work/check-apk.sh" "$work/out.apk" >"$work/verified"
 grep -F "$RELEASE_CERT_SHA256" "$work/verified"
 grep -F "$(sha256sum "$work/out.apk" | cut -d' ' -f1)" "$work/verified"
-reject '已存在' bash scripts/sign-apk.sh "$release" "$work/out.apk"
-reject '证书' env -u RELEASE_CERT_SHA256 bash scripts/check-apk.sh "$work/out.apk"
-reject '已有签名' bash scripts/sign-apk.sh "$work/out.apk" "$work/rejected.apk"
+reject '已存在' bash "$work/sign-apk.sh" "$release" "$work/out.apk"
+reject '已有签名' bash "$work/sign-apk.sh" "$work/out.apk" "$work/rejected.apk"
 # 篡改 ZIP 注释后 v3 签名失效，不能把损坏的签名包当作新构建的未签名包。
 python3 - "$work/out.apk" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "a") as apk:
     apk.comment = b"tampered"
 PY
-reject '签名' bash scripts/check-apk.sh "$work/out.apk"
-reject '签名' bash scripts/sign-apk.sh "$work/out.apk" "$work/rejected.apk"
+reject '签名' bash "$work/check-apk.sh" "$work/out.apk"
+reject '签名' bash "$work/sign-apk.sh" "$work/out.apk" "$work/rejected.apk"
 test ! -e "$work/rejected.apk"
 echo "APK 隔离测试通过"

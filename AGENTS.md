@@ -68,12 +68,14 @@ unzip -p app/build/outputs/apk/debug/app-debug.apk 'META-INF/xposed/*'
 
 Release 共用 `app/build/outputs/apk/release/app-release-unsigned.apk`，切换渠道后会覆盖。基础版本从 `gradle.properties` 的 `VERSION_NAME` 读取，以当前提交第一父链计数计算版本码，详见 [README](README.md#从源码构建)。保留 R8 与资源压缩，调整 `app/proguard-rules.pro` 后复核现代模块公开无参入口、三个回调、Provider、序列化与 `ClientGetters` 的 DEX 签名。两渠道都要用已签名 Release 核对最终包。隔离测试仅在临时目录创建一次性证书，不需要传入发布密钥。
 
-维护者使用同一套签名和校验脚本。先独立确认发布目标、历史版本与升级条件，设置 `EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`、`REQUIRE_RELEASE=1`、`RELEASE_CERT_SHA256` 和仓库外未占用的输出路径 `OUTPUT_APK`。指纹应与 [README 公开值](README.md#校验安装包) 一致。仅在签名步骤从受控环境注入 `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`，禁止写入项目、终端历史或日志。签名前检查对齐、包内容和证书，签名后重验并输出摘要。单独使用 `--unsigned` 的预检没有签名保证。
+维护者使用同一套签名和校验脚本。先独立确认发布目标、历史版本与升级条件，设置 `EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`、`REQUIRE_RELEASE=1` 和仓库外未占用的输出路径 `OUTPUT_APK`。两个脚本都从同目录的 [release-cert.sha256](scripts/release-cert.sha256) 读取固定指纹。受保护环境的 `RELEASE_CERT_SHA256` 在签名时必填，验签时可选，若提供则必须与固定值一致。仅在签名步骤从受控环境注入 `ANDROID_KEYSTORE_BASE64`、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`，禁止写入项目、终端历史或日志。签名前检查对齐、包内容和证书，签名后重验并输出摘要。单独使用 `--unsigned` 的预检没有签名保证。
 
 ```sh
 bash scripts/sign-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk "$OUTPUT_APK"
 bash scripts/check-apk.sh "$OUTPUT_APK"
 ```
+
+CI 签名与验签步骤均需从同一受信任提交检出两个脚本和固定指纹文件。在临时目录运行隔离测试时，仅给脚本副本配套一次性证书指纹，并核对仓库脚本拒绝同一密钥和指纹组合。不要修改仓库指纹来测试。
 
 设置入口和 Compose 回归用例需要 Android 13 或更新版本。将 `MIRECORDER_TEST_ADB_PORT` 和 `MIRECORDER_TEST_EMULATOR` 设为已授权的测试模拟器所用 ADB 端口和序列号。以下命令会安装本地 Debug 构建、测试 APK，并运行全部 instrumentation 用例。
 

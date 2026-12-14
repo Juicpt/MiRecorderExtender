@@ -37,7 +37,7 @@
 sha256sum MiRecorderExtender.apk
 ```
 
-在项目根目录还可运行 `bash scripts/check-apk.sh MiRecorderExtender.apk`。默认允许检查本地 Debug，**不可将 Debug、未签名包或临时签名包用于用户安装**。核对发布产物时，使用发布记录中的实际版本名和版本码设置 `EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`，并设置 `REQUIRE_RELEASE=1`，脚本会拒绝可调试包和版本不符的包。检查下载件时不要设置覆盖证书指纹的环境变量。
+在项目根目录还可运行 `bash scripts/check-apk.sh MiRecorderExtender.apk`。默认允许检查本地 Debug，**不可将 Debug、未签名包或临时签名包用于用户安装**。核对发布产物时，使用发布记录中的实际版本名和版本码设置 `EXPECTED_VERSION_NAME`、`EXPECTED_VERSION_CODE`，并设置 `REQUIRE_RELEASE=1`，脚本会拒绝可调试包和版本不符的包。Release 验签始终核对[仓库固定的公开指纹](scripts/release-cert.sha256)，无需提供密钥或设置指纹变量。
 
 ## 从源码构建
 
