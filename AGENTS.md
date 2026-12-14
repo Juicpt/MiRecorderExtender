@@ -13,6 +13,7 @@ MiRecorderExtender 由 Juicpt 维护。应用 ID 为 `im.ixz.mirecorderextender`
 - 模块管理页采用 Kotlin 和 Jetpack Compose。原生页面沿用小米的控件。新增候选默认关闭，用户在原生列表主动开启。不得把添加候选当作授权。
 - 管理页只负责配置与状态。共享规则不引用厂商类。录音机检查、音频组件适配、系统框架适配分别维护。系统线程不做磁盘、网络、阻塞式跨进程查询或 DEX 扫描，不初始化 Compose。
 - 应用源码在 `app/src/main`，纯规则在 `app/src/main/kotlin/im/ixz/mirecorderextender/core`。`compat/recorder` 通过 `PackageManager` 读取录音机和音频组件的安装声明。结构检查通过表示可以尝试，AI 能力以宿主观测为准。
+- `config/XposedConnection.kt` 负责模块端绑定和后台串行提交。只写 `selection` 组的 `snapshot`，提交失败后保留确认值，等待新绑定。作用域和写入结果均不能证明 Hook 生效。两个宿主分别持有 `config/SelectionStore.kt` 中的 `SelectionReader`，初始化调用 `refresh()`，事件路径只读 `current()`。后台用 `installedIdentity` 核对本次安装，原生开关的本轮标识只由音频组件维护。
 - 复用平台能力和稳定、持续维护的开源库。引入前核查上游正式发布、维护记录、许可证、体积、传递依赖和权限。集中固定版本，优先复用已有依赖。不要自行维护已有成熟实现的副本。
 - 不绕过授权、企业策略、厂商禁用规则、音源限制或录音提示。不伪造系统事件，不写全局配置，不引入常驻服务。错误时保持原生行为，避免重复调用和影响已开始会话的停止与保存。
 
@@ -38,6 +39,7 @@ git diff --cached --stat
 ```sh
 ./gradlew :app:tasks
 ./gradlew :app:testDebugUnitTest --tests '*RecorderProbeTest'
+./gradlew :app:testDebugUnitTest --tests '*SelectionStoreTest'
 ./gradlew :app:test :app:assembleDebug :app:lintDebug
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging app/build/outputs/apk/debug/app-debug.apk
 "$ANDROID_HOME/build-tools/36.0.0/aapt" dump permissions app/build/outputs/apk/debug/app-debug.apk

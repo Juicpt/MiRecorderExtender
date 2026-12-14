@@ -6,6 +6,7 @@
     </queries>
 
     <application
+        android:name=".config.SelectionApplication"
         android:allowBackup="false"
         android:label="@string/app_name" />
 </manifest>
