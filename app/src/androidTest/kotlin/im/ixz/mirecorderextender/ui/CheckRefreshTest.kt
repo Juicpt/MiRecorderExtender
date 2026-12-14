@@ -20,10 +20,13 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -134,35 +137,52 @@ class CheckRefreshTest {
         }
     }
 
+    // 先核对包变更同步清空旧结果，再允许第二次本机检查发布进度。
+    private fun holdRecheckUntil(release: CompletableDeferred<Unit>): suspend () -> ConnectionState {
+        val reads = AtomicInteger()
+        return {
+            if (reads.incrementAndGet() == 2) release.await()
+            connection.value
+        }
+    }
+
     @Test fun sharedUidPackageInstallInvalidatesReadyButOtherUidsDoNot() {
+        val allowRecheck = CompletableDeferred<Unit>()
         val unavailable = Reply(HostEvidence(ready.evidence!!.tag, HostState.NOT_READY), null)
-        exercise(respond = { if (requests == 1) reply else reply.copy(framework = unavailable) }) {
+        exercise(refreshConnection = holdRecheckUntil(allowRecheck), respond = {
+            if (requests == 1) reply else reply.copy(framework = unavailable)
+        }) {
             state.first { it.health.summary == Summary.READY }
             packageChanged("org.example.other", app.uid + 1)
             assertEquals(Summary.READY, state.value.health.summary)
             packageChanged(extra.packageName, app.uid)
-            assertEquals(Summary.CHECKING, state.value.health.summary)
+            assertEquals(Health(), state.value.health)
+            allowRecheck.complete(Unit)
             state.first { it.health.summary == Summary.UNCONFIRMED }
             assertEquals(2, requests)
         }
     }
 
     @Test fun sharedUidPackageRemovalDiscardsPendingReport() {
-        val entered = CompletableDeferred<Unit>()
+        val allowRecheck = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Job>()
         val release = CompletableDeferred<RoundResult>()
-        exercise(respond = {
-            if (entered.complete(Unit)) withContext(NonCancellable) { release.await() }
-            else reply.copy(framework = Reply(ready.evidence!!.copy(mask = Mask.EMPTY), null))
+        exercise(refreshConnection = holdRecheckUntil(allowRecheck), respond = {
+            if (entered.complete(currentCoroutineContext().job)) {
+                withContext(NonCancellable) { release.await() }
+            } else reply.copy(framework = Reply(ready.evidence!!.copy(mask = Mask.EMPTY), null))
         }) {
-            entered.await()
+            val oldRequest = entered.await()
             try {
                 packageChanged(extra.packageName, app.uid)
+                assertTrue(oldRequest.isCancelled)
                 assertEquals(Health(), state.value.health)
+                allowRecheck.complete(Unit)
                 state.first { it.health.summary == Summary.NO_COMMON }
             } finally {
                 release.complete(reply)
             }
-            delay(100)
+            oldRequest.join()
             assertEquals(Summary.NO_COMMON, state.value.health.summary)
             assertEquals(2, requests)
         }
