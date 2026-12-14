@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import im.ixz.mirecorderextender.compat.recorder.RecorderProbe
 import im.ixz.mirecorderextender.config.XposedConnection
 import im.ixz.mirecorderextender.status.StatusClient
 
@@ -45,7 +46,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
-            AppsScreen(state, model::onAction)
+            AppsScreen(state, model::onAction) {
+                RecorderProbe.settingsIntent(this)?.let {
+                    startActivity(it)
+                    true
+                } ?: false
+            }
         }
     }
 

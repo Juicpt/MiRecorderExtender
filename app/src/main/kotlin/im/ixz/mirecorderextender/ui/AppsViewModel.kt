@@ -27,6 +27,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface AppsAction {
+    data object Recheck : AppsAction
+    data object DismissNotice : AppsAction
     data object Browse : AppsAction
     data class Search(val query: String) : AppsAction
     data class Add(val row: AppRow) : AppsAction
@@ -195,6 +197,10 @@ class AppsViewModel internal constructor(
         val old = state.value
         if (old.saving) return
         when (action) {
+            AppsAction.Recheck -> recheck()
+            AppsAction.DismissNotice -> if (old.notice == Notice.ADDED || old.notice == Notice.REMOVED) {
+                mutable.value = old.copy(notice = null)
+            }
             AppsAction.Browse -> {
                 mutable.value = old.copy(browsing = true)
                 if (directoryDirty || (!old.refreshing && old.catalog?.visible != true)) recheck()

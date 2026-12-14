@@ -11,26 +11,33 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,8 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import im.ixz.mirecorderextender.R
-import im.ixz.mirecorderextender.config.ConnectionState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private val Night = darkColorScheme(
@@ -52,16 +59,23 @@ private val Day = lightColorScheme(
 )
 private val colors @Composable get() = MaterialTheme.colorScheme
 private val fonts @Composable get() = MaterialTheme.typography
-private val card = RoundedCornerShape(22.dp)
+internal val card = RoundedCornerShape(22.dp)
+private val groupTop = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
 
 @Composable
-fun AppsScreen(state: AppsState, onAction: (AppsAction) -> Unit) {
+fun AppsScreen(state: AppsState, onAction: (AppsAction) -> Unit, openSettings: () -> Boolean) {
+    LaunchedEffect(state.notice) {
+        if (state.notice == Notice.ADDED || state.notice == Notice.REMOVED) {
+            delay(4000L)
+            onAction(AppsAction.DismissNotice)
+        }
+    }
     MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Night else Day) {
         BackHandler(state.browsing) { onAction(AppsAction.Cancel) }
         Surface(color = colors.background, contentColor = colors.onSurface) {
             Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 620.dp).fillMaxSize().padding(horizontal = 18.dp)) {
-                    if (state.browsing) Browser(state, onAction) else Home(state, onAction)
+                    if (state.browsing) Browser(state, onAction) else Home(state, onAction, openSettings)
                 }
             }
         }
@@ -70,23 +84,24 @@ fun AppsScreen(state: AppsState, onAction: (AppsAction) -> Unit) {
 }
 
 @Composable
-private fun Home(state: AppsState, onAction: (AppsAction) -> Unit) {
+private fun Home(state: AppsState, onAction: (AppsAction) -> Unit, openSettings: () -> Boolean) {
     val catalog = state.catalog
     val apps = remember(catalog, state.connection.snapshot) { catalog?.selected(state.connection.snapshot).orEmpty() }
     val list = rememberLazyListState()
+    var manual by remember { mutableStateOf(false) }
     LaunchedEffect(state.notice, state.saving) {
         if (state.notice != null || state.saving) list.scrollToItem(0)
     }
-    LazyColumn(state = list, contentPadding = PaddingValues(top = 24.dp, bottom = 24.dp)) {
+    LazyColumn(state = list, contentPadding = PaddingValues(top = 20.dp, bottom = 24.dp)) {
         item {
-            Row(Modifier.padding(start = 4.dp, bottom = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                Image(painterResource(R.drawable.ic_launcher), null, Modifier.size(52.dp))
-                Column(Modifier.padding(start = 14.dp)) {
-                    Text(stringResource(R.string.app_name), fontSize = 24.sp, lineHeight = 30.sp,
-                        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp)
-                    Caption(R.string.subtitle)
-                }
-            }
+            BasicText(
+                stringResource(R.string.app_name), Modifier.padding(start = 4.dp, bottom = 20.dp),
+                style = fonts.headlineSmall.copy(color = colors.onSurface,
+                    fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp),
+                autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 26.sp), maxLines = 1,
+            )
+            HealthCard(state.health) { onAction(AppsAction.Recheck) }
+            if (catalog?.primaryUser == false) return@item
             val message = when (state.notice) {
                 Notice.ADDED -> R.string.saved_add
                 Notice.REMOVED -> R.string.saved_remove
@@ -96,54 +111,39 @@ private fun Home(state: AppsState, onAction: (AppsAction) -> Unit) {
             }
             if (message != null) {
                 val error = state.notice == Notice.FAILED || state.notice == Notice.CHANGED
-                Text(stringResource(message), color = if (error) colors.error else colors.primary)
-                if (state.notice == Notice.REMOVED) Caption(R.string.disable_now)
-                Spacer(Modifier.height(16.dp))
+                Text(stringResource(message), Modifier.padding(start = 6.dp, top = 12.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                    style = fonts.bodyMedium, color = if (error) colors.error else colors.primary)
             }
-            if (catalog?.primaryUser == false) {
-                Text(stringResource(R.string.not_primary))
-                return@item
-            }
-            ConnectionCard(state.connection, catalog)
             Row(
-                Modifier.fillMaxWidth().padding(start = 6.dp, top = 20.dp, bottom = 10.dp),
+                Modifier.fillMaxWidth().padding(start = 6.dp, top = 12.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(stringResource(R.string.selected_apps), Modifier.weight(1f), style = fonts.titleMedium)
-                Button(onClick = { onAction(AppsAction.Browse) }, enabled = !state.saving) {
+                Caption(R.string.selected_apps, Modifier.weight(1f))
+                Button(onClick = { onAction(AppsAction.Browse) }, enabled = !state.saving,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
                     val plus = LocalContentColor.current
-                    Canvas(Modifier.size(16.dp)) {
+                    Canvas(Modifier.size(14.dp)) {
                         drawLine(plus, Offset(0f, center.y), Offset(size.width, center.y), 2.dp.toPx(), StrokeCap.Round)
                         drawLine(plus, Offset(center.x, 0f), Offset(center.x, size.height), 2.dp.toPx(), StrokeCap.Round)
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.add))
                 }
             }
         }
         if (catalog?.primaryUser == false) return@LazyColumn
         if (apps.isEmpty()) item {
-            Column(Modifier.fillMaxWidth().background(colors.surface, card).padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                val tint = colors.primary
-                Canvas(Modifier.size(60.dp).background(tint.copy(alpha = 0.09f), CircleShape)) {
-                    listOf(4, 9, 16, 6, 12, 8, 3).forEachIndexed { index, half ->
-                        val x = center.x + ((index - 3) * 6).dp.toPx()
-                        val h = half.dp.toPx()
-                        drawLine(tint, Offset(x, center.y - h), Offset(x, center.y + h), 3.dp.toPx(), StrokeCap.Round)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                val message = when {
-                    catalog == null -> R.string.loading
-                    state.connection.writable -> R.string.empty
-                    else -> R.string.unavailable
-                }
-                Text(stringResource(message),
-                    style = fonts.titleMedium, textAlign = TextAlign.Center)
+            val message = when {
+                catalog == null -> R.string.loading
+                state.connection.writable && !state.connection.needsRebind -> R.string.empty
+                else -> R.string.unavailable
             }
+            Caption(message, Modifier.fillMaxWidth().background(colors.surface, groupTop).padding(20.dp),
+                TextAlign.Center)
         }
-        items(apps, key = { it.candidate.token }) { selected ->
+        itemsIndexed(apps, key = { _, app -> app.candidate.token }) { index, selected ->
+            val row = selected.row
             val status = when (selected.status) {
                 AppStatus.MISSING -> R.string.missing
                 AppStatus.DISABLED -> R.string.disabled
@@ -151,76 +151,50 @@ private fun Home(state: AppsState, onAction: (AppsAction) -> Unit) {
                 AppStatus.NATIVE -> R.string.native_app
                 AppStatus.UNVERIFIED -> R.string.identity_unknown
                 AppStatus.REINSTALLED -> R.string.reinstalled
-                AppStatus.PENDING -> if (selected.row.packageName == "com.larksuite.suite") R.string.untested
-                    else R.string.pending
+                AppStatus.PENDING -> null
             }
-            AppItem(selected.row, status) {
-                TextButton(
-                    onClick = { onAction(AppsAction.Remove(selected)) },
-                    enabled = state.writable,
-                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
-                ) {
-                    Text(stringResource(R.string.remove))
+            var showPackage by rememberSaveable { mutableStateOf(false) }
+            val shape = if (index == 0) groupTop else RectangleShape
+            Column(Modifier.fillMaxWidth().background(colors.surface, shape)) {
+                if (index > 0) InsetDivider()
+                Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val action = stringResource(if (showPackage) R.string.hide_package else R.string.show_package)
+                    val label = if (row.label == row.packageName) Modifier else {
+                        Modifier.clickable(onClickLabel = action, role = Role.Button) { showPackage = !showPackage }
+                    }
+                    AppItem(row, status, Modifier.weight(1f).then(label), showPackage)
+                    TextButton(
+                        onClick = { onAction(AppsAction.Remove(selected)) }, enabled = state.writable,
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
+                    ) { Text(stringResource(R.string.remove)) }
                 }
             }
         }
-        item { Caption(R.string.add_hint, Modifier.padding(8.dp, 12.dp)) }
-    }
-}
-
-@Composable
-private fun Caption(@StringRes text: Int, modifier: Modifier = Modifier) {
-    Text(stringResource(text), modifier, color = colors.onSurfaceVariant, style = fonts.bodyMedium)
-}
-
-@Composable
-private fun ConnectionCard(connection: ConnectionState, catalog: Catalog?) {
-    Column(Modifier.fillMaxWidth().background(colors.surface, card).padding(20.dp)) {
-        val hint = when {
-            !connection.connected -> R.string.connect_help
-            connection.needsRebind -> R.string.reconnect
-            !connection.remote || connection.apiVersion < 102 -> R.string.unsupported_api
-            !connection.writable -> R.string.config_invalid
-            !connection.system -> R.string.system_unavailable
-            else -> null
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val dot = if (hint == null) Color(0xFF27AF77) else Color(0xFFFF9E20)
-            Box(Modifier.size(10.dp).background(dot, CircleShape))
-            Spacer(Modifier.width(10.dp))
-            Text(stringResource(if (connection.connected) R.string.online else R.string.offline),
-                fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-        }
-        if (hint != null) Caption(hint, Modifier.padding(top = 8.dp))
-        HorizontalDivider(Modifier.padding(vertical = 14.dp), color = colors.onSurface.copy(alpha = 0.08f))
-        fun scope(granted: Boolean) = when {
-            !connection.connected -> R.string.unknown
-            granted -> R.string.granted
-            else -> R.string.denied
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Fact(R.string.system_scope, stringResource(scope(connection.systemScope)))
-            Fact(R.string.audio_scope, stringResource(scope(connection.audioScope)))
-            Fact(R.string.hook, stringResource(R.string.unknown))
-            val check = catalog?.structure
-            val reason = when {
-                check == null -> stringResource(R.string.loading)
-                "AIRecordService" in check.reason -> stringResource(R.string.service_failed)
-                "AI Provider" in check.reason -> stringResource(R.string.provider_failed)
-                check.isReady && catalog.ai != null -> check.reason + "，" + catalog.ai.reason
-                else -> check.reason
+        item {
+            Column(Modifier.background(colors.surface, RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp))) {
+                InsetDivider()
+                if (manual) {
+                    Caption(R.string.manual_settings, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite })
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) {
+                        manual = !runCatching(openSettings).getOrDefault(false)
+                    }.heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(stringResource(R.string.open_settings), Modifier.weight(1f),
+                        color = colors.primary, style = fonts.bodyLarge)
+                    Chevron()
+                }
             }
-            Fact(R.string.compatibility, reason)
         }
     }
 }
 
 @Composable
-private fun Fact(@StringRes label: Int, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(label), Modifier.weight(1f))
-        Text(value, Modifier.weight(1.3f), color = colors.onSurfaceVariant, textAlign = TextAlign.End)
-    }
+private fun Caption(@StringRes text: Int, modifier: Modifier = Modifier, align: TextAlign = TextAlign.Start) {
+    Text(stringResource(text), modifier, color = colors.onSurfaceVariant, style = fonts.bodyMedium, textAlign = align)
 }
 
 @Composable
@@ -259,7 +233,10 @@ private fun Browser(state: AppsState, onAction: (AppsAction) -> Unit) {
             {
                 val clear = stringResource(R.string.clear)
                 IconButton(onClick = { onAction(AppsAction.Search("")) }, Modifier.semantics { contentDescription = clear }) {
-                    Text("×", fontSize = 24.sp)
+                    Canvas(Modifier.size(14.dp)) {
+                        drawLine(tint, Offset.Zero, Offset(size.width, size.height), 2.dp.toPx(), StrokeCap.Round)
+                        drawLine(tint, Offset(0f, size.height), Offset(size.width, 0f), 2.dp.toPx(), StrokeCap.Round)
+                    }
                 }
             }
         },
@@ -277,7 +254,6 @@ private fun Browser(state: AppsState, onAction: (AppsAction) -> Unit) {
                 !catalog.visible -> R.string.no_visibility
                 state.full -> R.string.limit
                 !state.writable -> R.string.read_only
-                !catalog.nativeVisible -> R.string.native_unknown
                 else -> null
             }
             if (message != null) Caption(message, Modifier.padding(8.dp, 8.dp))
@@ -288,41 +264,51 @@ private fun Browser(state: AppsState, onAction: (AppsAction) -> Unit) {
         }
         items(rows, key = { it.packageName }) { row ->
             val enabled = state.writable && !state.refreshing && !state.full && row.identity != null
-            AppItem(
-                row,
-                if (row.identity == null) R.string.identity_unknown else null,
-                Modifier.clickable(enabled = enabled) {
-                    focus.clearFocus()
-                    onAction(AppsAction.Add(row))
-                },
-            )
+            Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = card, color = colors.surface) {
+                AppItem(
+                    row, if (row.identity == null) R.string.identity_unknown else null,
+                    Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button) {
+                        focus.clearFocus()
+                        onAction(AppsAction.Add(row))
+                    }.padding(horizontal = 16.dp),
+                    showPackage = true,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun AppItem(row: AppRow, @StringRes status: Int?, modifier: Modifier = Modifier, action: @Composable () -> Unit = {}) {
-    Surface(Modifier.fillMaxWidth().padding(bottom = 8.dp), shape = card, color = colors.surface) {
-        Row(modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            val packages = LocalContext.current.packageManager
-            val px = with(LocalDensity.current) { 44.dp.roundToPx() }
-            val icon by produceState<Bitmap?>(null, row, px) {
-                if (row.installed) value = withContext(Dispatchers.IO) {
-                    runCatching { packages.getApplicationIcon(row.packageName).toBitmap(px, px) }.getOrNull()
-                }
+private fun AppItem(row: AppRow, @StringRes status: Int?, modifier: Modifier, showPackage: Boolean) {
+    Row(modifier.heightIn(min = 72.dp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        val packages = LocalContext.current.packageManager
+        val px = with(LocalDensity.current) { 40.dp.roundToPx() }
+        val icon = rememberAppIcon(row, px) { name, size -> packages.getApplicationIcon(name).toBitmap(size, size) }
+        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+            if (icon != null) Image(icon.asImageBitmap(), null, Modifier.fillMaxSize())
+            else Box(Modifier.fillMaxSize().background(colors.primary.copy(alpha = .1f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Text(row.label.take(1), style = fonts.titleLarge, color = colors.primary)
             }
-            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                val image = icon
-                if (image != null) Image(image.asImageBitmap(), null)
-                else Text(row.label.take(1), style = fonts.headlineSmall, color = colors.primary)
-            }
-            Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                Text(row.label, style = if (row.label == row.packageName) fonts.bodyMedium else fonts.titleMedium)
-                if (row.label != row.packageName) Text(row.packageName, style = fonts.bodySmall, color = colors.onSurfaceVariant)
-                if (status != null) Caption(status, Modifier.padding(top = 4.dp))
-            }
-            action()
         }
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Text(row.label, style = if (row.label == row.packageName) fonts.bodyMedium else fonts.titleMedium)
+            if (showPackage && row.label != row.packageName) {
+                Text(row.packageName, style = fonts.bodySmall, color = colors.onSurfaceVariant)
+            }
+            if (status != null) Caption(status, Modifier.padding(top = 4.dp))
+        }
+    }
+}
+
+// produceState 仅重启任务时会保留上次值，整组重建才能立即清除旧图标。
+@Composable
+internal fun rememberAppIcon(row: AppRow, px: Int, load: (String, Int) -> Bitmap): Bitmap? {
+    if (!row.installed) return null
+    return key(row, px) {
+        produceState<Bitmap?>(null) {
+            value = withContext(Dispatchers.IO) { runCatching { load(row.packageName, px) }.getOrNull() }
+        }.value
     }
 }
 
@@ -338,8 +324,8 @@ private fun Confirmation(edit: Edit, onAction: (AppsAction) -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(edit.row.label, style = fonts.titleMedium)
                 if (edit.row.label != edit.row.packageName) Text(edit.row.packageName)
-                Text(stringResource(if (add) R.string.warning else R.string.remove_warning))
-                Text(stringResource(if (add) R.string.add_hint else R.string.disable_now))
+                Text(stringResource(if (add) R.string.add_hint else R.string.remove_warning))
+                Text(stringResource(if (add) R.string.warning else R.string.disable_now))
             }
         },
         confirmButton = {

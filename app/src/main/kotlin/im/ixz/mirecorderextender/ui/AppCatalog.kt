@@ -15,7 +15,6 @@ import im.ixz.mirecorderextender.compat.recorder.RecorderProbe
 import im.ixz.mirecorderextender.config.installedIdentity
 import im.ixz.mirecorderextender.core.AppIdentity
 import im.ixz.mirecorderextender.core.Candidate
-import im.ixz.mirecorderextender.core.Check
 import im.ixz.mirecorderextender.core.Snapshot
 import java.text.Collator
 import kotlinx.serialization.json.Json
@@ -31,6 +30,7 @@ data class AppRow(
     val enabled: Boolean = true,
     val system: Boolean = false,
     val native: Boolean = false,
+    val updatedAt: Long = 0L,
 ) {
     val eligible get() = installed && enabled && !system && !native &&
         packageName != "im.ixz.mirecorderextender"
@@ -44,9 +44,6 @@ data class Catalog(
     val rows: List<AppRow>,
     val primaryUser: Boolean = true,
     val visible: Boolean = true,
-    val nativeVisible: Boolean = false,
-    val structure: Check? = null,
-    val ai: Check? = null,
     val recorderIssue: RecorderIssue? = RecorderIssue.UNKNOWN,
     val knownBuild: Boolean? = null,
 ) {
@@ -112,10 +109,11 @@ object AppCatalog {
         val apps = runCatching {
             check(context.checkSelfPermission(Manifest.permission.QUERY_ALL_PACKAGES) == PackageManager.PERMISSION_GRANTED)
             // 不依赖 LAUNCHER Intent，没有桌面入口的应用也必须可选。
-            val flags = PackageManager.ApplicationInfoFlags.of(PackageManager.MATCH_DISABLED_COMPONENTS.toLong())
+            val flags = PackageManager.PackageInfoFlags.of(PackageManager.MATCH_DISABLED_COMPONENTS.toLong())
             val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
             val collator = Collator.getInstance()
-            packages.getInstalledApplications(flags).map { app ->
+            packages.getInstalledPackages(flags).map { info ->
+                val app = checkNotNull(info.applicationInfo)
                 val name = app.packageName
                 val row = AppRow(
                     label = name,
@@ -124,6 +122,7 @@ object AppCatalog {
                     enabled = app.enabled,
                     system = app.flags and systemFlags != 0,
                     native = name in native.known,
+                    updatedAt = info.lastUpdateTime,
                 )
                 if (row.system) row else row.copy(
                     label = runCatching { app.loadLabel(packages).toString().trim().ifEmpty { name } }
@@ -135,11 +134,8 @@ object AppCatalog {
         return Catalog(
             rows = apps.orEmpty(),
             visible = apps != null,
-            nativeVisible = native.complete,
             recorderIssue = RecorderProbe.issue(facts),
             knownBuild = FrameworkProfile.knownBuild(Build.DEVICE, Build.VERSION.INCREMENTAL, Build.VERSION.SDK_INT),
-            structure = RecorderProbe.checkStructure(facts),
-            ai = RecorderProbe.check(facts),
         )
     }
 }

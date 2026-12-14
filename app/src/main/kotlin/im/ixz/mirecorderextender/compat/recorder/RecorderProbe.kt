@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.ComponentInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
@@ -120,19 +121,36 @@ object RecorderProbe {
         val provider = packages.resolveContentProvider(AI_PROVIDER_AUTHORITY, PackageManager.ComponentInfoFlags.of(0))
         return facts.copy(
             settingsVisibilityKnown = canInspectEntry,
-            settingsEntry = entry,
+            settingsEntry = entry?.toRecorderComponent(),
             service = service?.toRecorderComponent(),
             provider = provider?.toRecorderComponent(),
         )
     }
 
-    // 保持与录音机的入口检查一致，使用显式组件和零查询标志。
+    private fun explicitSettings() = Intent(SETTINGS_ACTION).setClassName(MONITOR_PACKAGE, SETTINGS_ACTIVITY)
+
+    // 与录音机使用同一显式入口和零查询标志。启动前重新解析，不能复用旧检查结果。
     internal fun querySettingsEntry(
         query: (Intent, PackageManager.ResolveInfoFlags) -> List<ResolveInfo>,
-    ): RecorderComponent? = query(
-        Intent(SETTINGS_ACTION).setClassName(MONITOR_PACKAGE, SETTINGS_ACTIVITY),
-        PackageManager.ResolveInfoFlags.of(0),
-    ).singleOrNull()?.activityInfo?.toRecorderComponent()
+    ): ActivityInfo? = query(explicitSettings(), PackageManager.ResolveInfoFlags.of(0)).singleOrNull()?.activityInfo
+
+    fun settingsIntent(context: Context): Intent? = settingsIntent(context.packageManager::queryIntentActivities) {
+        context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    internal fun settingsIntent(
+        query: (Intent, PackageManager.ResolveInfoFlags) -> List<ResolveInfo>,
+        granted: (String) -> Boolean,
+    ): Intent? = runCatching {
+        val entry = querySettingsEntry(query) ?: return null
+        val owner = entry.applicationInfo ?: return null
+        if (!entry.enabled || !owner.enabled || owner.packageName != MONITOR_PACKAGE ||
+            entry.targetActivity != null ||
+            !entry.toRecorderComponent().matches(MONITOR_PACKAGE, SETTINGS_ACTIVITY) ||
+            entry.permission?.let(granted) == false
+        ) return null
+        explicitSettings()
+    }.getOrNull()
 
     private fun Context.canConfirmMissingPackage(target: String): Boolean =
         packageName == MODULE_PACKAGE || packageName == target ||
